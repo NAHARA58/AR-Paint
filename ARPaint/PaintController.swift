@@ -189,7 +189,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     private struct DragState {
         let kind: DragKind
         let original: Stroke
-        let start: ShapeParams
+        /// 直線・曲線なら形、フリーハンドなら nil
+        let start: ShapeParams?
         let grab: V3
         var preview: Stroke?
     }
@@ -696,28 +697,36 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         return best
     }
 
+    /// 線の〇の位置：直線・曲線はその形の点、フリーハンドは両端
+    private func handlePoints(for s: Stroke) -> [V3] {
+        if let sp = s.shapeParams { return handlePoints(sp) }
+        guard let f = s.points.first, let l = s.points.last else { return [] }
+        return s.points.count > 1 ? [f, l] : [f]
+    }
+
     private func editBegin(at p: CGPoint, ray: CameraRay?) {
         guard editing, let ray else { return }
 
         // 選んでいる線の〇をつかんだか
-        if let sel = selected, let sp = sel.shapeParams {
-            for (i, h) in handlePoints(sp).enumerated() {
+        if let sel = selected {
+            for (i, h) in handlePoints(for: sel).enumerated() {
                 if let q = ray.screen(h), hypot(q.x - p.x, q.y - p.y) < 30 {
-                    drag = DragState(kind: .handle(i), original: sel, start: sp, grab: h, preview: nil)
+                    drag = DragState(kind: .handle(i), original: sel, start: sel.shapeParams, grab: h, preview: nil)
                     return
                 }
             }
             // 線そのものをつかんだら全体を動かす
             if screenDistance(to: sel, from: p, ray: ray) < 24 {
-                let grab = ray.point(at: p, depth: ray.depth(of: sp.mid))
-                drag = DragState(kind: .body, original: sel, start: sp, grab: grab, preview: nil)
+                let ref = sel.shapeParams?.mid ?? sel.points[sel.points.count / 2]
+                let grab = ray.point(at: p, depth: ray.depth(of: ref))
+                drag = DragState(kind: .body, original: sel, start: sel.shapeParams, grab: grab, preview: nil)
                 return
             }
         }
 
-        // タップした近くの、調整できる線を選ぶ
+        // タップした近くの線を選ぶ
         var best: (Stroke, CGFloat)?
-        for s in strokes where s.shapeParams != nil {
+        for s in strokes where !s.points.isEmpty {
             let d = screenDistance(to: s, from: p, ray: ray)
             if d < 28, d < (best?.1 ?? .infinity) { best = (s, d) }
         }
@@ -726,29 +735,50 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
 
     private func updateDrag(to p: CGPoint, ray: CameraRay?) {
         guard var d = drag, let ray else { return }
-        var sp = d.start
         let target = ray.point(at: p, depth: ray.depth(of: d.grab))
-        let chordMid0 = (d.start.a + d.start.b) * 0.5
-        let bendOffset = d.start.c - chordMid0
+        let st: Stroke
 
-        switch d.kind {
-        case .handle(0):
-            sp.a = target
-            sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
-        case .handle(1):
-            sp.b = target
-            sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
-        case .handle(_):
-            // 真ん中の〇：曲線の真ん中がそこを通るように制御点を決める
-            sp.c = target * 2 - (sp.a + sp.b) * 0.5
-        case .body:
-            let delta = target - d.grab
-            sp.a += delta; sp.b += delta; sp.c += delta
+        if var sp = d.start {
+            // 直線・曲線
+            let chordMid0 = (sp.a + sp.b) * 0.5
+            let bendOffset = sp.c - chordMid0
+            switch d.kind {
+            case .handle(0):
+                sp.a = target
+                sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
+            case .handle(1):
+                sp.b = target
+                sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
+            case .handle(_):
+                // 真ん中の〇：曲線の真ん中がそこを通るように制御点を決める
+                sp.c = target * 2 - (sp.a + sp.b) * 0.5
+            case .body:
+                let delta = target - d.grab
+                sp.a += delta; sp.b += delta; sp.c += delta
+            }
+            st = d.original.reshaped(sp)
+        } else {
+            // フリーハンド：角度は変えずに、反対の端を基準に伸び縮み／移動
+            let pts = d.original.points
+            guard let first = pts.first, let last = pts.last else { return }
+            var newPts: [V3]
+            switch d.kind {
+            case .handle(let i):
+                let anchor = i == 0 ? last : first
+                let end0 = i == 0 ? first : last
+                let axis = end0 - anchor
+                let l2 = simd_length_squared(axis)
+                let k = l2 > 1e-8 ? max(0.05, simd_dot(target - anchor, axis) / l2) : 1
+                newPts = pts.map { anchor + ($0 - anchor) * k }
+            case .body:
+                let delta = target - d.grab
+                newPts = pts.map { $0 + delta }
+            }
+            st = Stroke(fragmentOf: d.original, points: newPts, views: d.original.views)
         }
 
         d.original.node.isHidden = true
         d.preview?.node.removeFromParentNode()
-        let st = d.original.reshaped(sp)
         sceneView.scene.rootNode.addChildNode(st.node)
         d.preview = st
         drag = d
@@ -819,7 +849,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             handleNodes = [makeHandleNode(yellow: false), makeHandleNode(yellow: false), makeHandleNode(yellow: true)]
         }
         let target = drag?.preview ?? selected
-        let pts = (editing ? target?.shapeParams : nil).map(handlePoints) ?? []
+        let pts = (editing ? target : nil).map { handlePoints(for: $0) } ?? []
         for (i, n) in handleNodes.enumerated() {
             guard i < pts.count, let ray else {
                 n.isHidden = true

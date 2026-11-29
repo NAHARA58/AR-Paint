@@ -50,6 +50,12 @@ final class VideoRecorder {
             AVVideoWidthKey: w,
             AVVideoHeightKey: h,
             AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: 12_000_000],
+            // 画面（写真）と同じ sRGB 相当の色として記録する
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
+            ],
         ]
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         input.expectsMediaDataInRealTime = true
@@ -102,7 +108,8 @@ final class VideoRecorder {
         guard let pixelBuffer = pb else { return }
 
         var cvTexture: CVMetalTexture?
-        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pixelBuffer, nil, .bgra8Unorm,
+        // _srgb にすると、SceneKit の明るさの計算結果が画面と同じ sRGB で書き込まれる
+        CVMetalTextureCacheCreateTextureFromImage(nil, cache, pixelBuffer, nil, .bgra8Unorm_srgb,
                                                   width, height, 0, &cvTexture)
         guard let cvTexture, let texture = CVMetalTextureGetTexture(cvTexture),
               let cb = commandQueue.makeCommandBuffer() else { return }
