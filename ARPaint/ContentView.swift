@@ -276,8 +276,15 @@ struct ContentView: View {
                     Text(paint.brush.name)
                         .font(.subheadline.weight(.semibold))
                     Spacer()
-                    BrushPreview(brush: paint.brush, color: paint.color)
-                        .frame(width: 110, height: 28)
+                    Group {
+                        if paint.rainbow {
+                            LinearGradient(colors: rainbowColors, startPoint: .leading, endPoint: .trailing)
+                                .mask(BrushPreview(brush: paint.brush, color: .white))
+                        } else {
+                            BrushPreview(brush: paint.brush, color: paint.color)
+                        }
+                    }
+                    .frame(width: 110, height: 28)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
@@ -290,10 +297,14 @@ struct ContentView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
+                    rainbowSwatch
                     ForEach(palette.indices, id: \.self) { i in
                         swatch(palette[i])
                     }
-                    ColorPicker("", selection: $paint.color, supportsOpacity: false)
+                    ColorPicker("", selection: Binding(
+                        get: { paint.color },
+                        set: { paint.color = $0; paint.rainbow = false }
+                    ), supportsOpacity: false)
                         .labelsHidden()
                         .frame(width: 34, height: 34)
                 }
@@ -302,7 +313,9 @@ struct ContentView: View {
 
             HStack(spacing: 12) {
                 Circle()
-                    .fill(paint.color)
+                    .fill(paint.rainbow
+                          ? AnyShapeStyle(AngularGradient(colors: rainbowColors, center: .center))
+                          : AnyShapeStyle(paint.color))
                     .frame(width: CGFloat(4 + paint.radius * 1400),
                            height: CGFloat(4 + paint.radius * 1400))
                     .frame(width: 44, height: 34)
@@ -367,10 +380,30 @@ struct ContentView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    private var rainbowColors: [Color] {
+        [.red, .orange, .yellow, .green, .cyan, .blue, .purple, .red]
+    }
+
+    /// レインボー：描いている途中で色が虹色に変わる
+    private var rainbowSwatch: some View {
+        Button {
+            paint.rainbow = true
+        } label: {
+            Circle()
+                .fill(AngularGradient(colors: rainbowColors, center: .center))
+                .frame(width: 30, height: 30)
+                .overlay(Circle().stroke(.white, lineWidth: paint.rainbow ? 3 : 1).opacity(paint.rainbow ? 1 : 0.4))
+                .padding(2)
+        }
+        .accessibilityLabel("レインボー")
+        .accessibilityAddTraits(paint.rainbow ? .isSelected : [])
+    }
+
     private func swatch(_ c: Color) -> some View {
-        let selected = UIColor(c) == UIColor(paint.color)
+        let selected = !paint.rainbow && UIColor(c) == UIColor(paint.color)
         return Button {
             paint.color = c
+            paint.rainbow = false
         } label: {
             Circle()
                 .fill(c)

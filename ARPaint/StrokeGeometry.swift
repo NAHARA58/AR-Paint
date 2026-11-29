@@ -52,6 +52,35 @@ extension UIColor {
     }
 }
 
+// MARK: - レインボー
+
+enum Rainbow {
+    /// 色が一周する長さ（メートル）
+    static let period: Float = 0.4
+
+    /// 色相(0...1が一周) → 頂点カラー（リニア空間）
+    static func color(_ hue: Float) -> V3 {
+        let h = (hue - floor(hue)) * 6
+        func ch(_ n: Float) -> Float {
+            let k = (n + h).truncatingRemainder(dividingBy: 6)
+            return 1 - max(0, min(1, min(k, 4 - k)))
+        }
+        let srgb = V3(ch(5), ch(3), ch(1))
+        // 頂点カラーはリニアとして扱われるので sRGB から変換
+        return V3(pow(srgb.x, 2.2), pow(srgb.y, 2.2), pow(srgb.z, 2.2))
+    }
+
+    static func colorSource(_ cols: [V3]) -> SCNGeometrySource {
+        var flat: [Float] = []
+        flat.reserveCapacity(cols.count * 3)
+        for c in cols { flat += [c.x, c.y, c.z] }
+        let data = flat.withUnsafeBufferPointer { Data(buffer: $0) }
+        return SCNGeometrySource(data: data, semantic: .color, vectorCount: cols.count,
+                                 usesFloatComponents: true, componentsPerVector: 3,
+                                 bytesPerComponent: 4, dataOffset: 0, dataStride: 12)
+    }
+}
+
 // MARK: - Frames（線に沿った向き）
 
 struct Frames {
@@ -110,12 +139,20 @@ struct Mesh {
     var pos: [V3] = []
     var nor: [V3] = []
     var idx: [UInt32] = []
+    /// 頂点カラー（レインボーのときだけ使う）
+    var col: [V3] = []
+    /// 点ごとの色。設定されていれば addTube / addRibbon で頂点カラーを付ける
+    var pointColors: [V3]?
 
     func geometry(_ material: SCNMaterial) -> SCNGeometry? {
         guard !idx.isEmpty else { return nil }
+        var sources = [SCNGeometrySource(vertices: pos.map { $0.scn }),
+                       SCNGeometrySource(normals: nor.map { $0.scn })]
+        if !col.isEmpty && col.count == pos.count {
+            sources.append(Rainbow.colorSource(col))
+        }
         let g = SCNGeometry(
-            sources: [SCNGeometrySource(vertices: pos.map { $0.scn }),
-                      SCNGeometrySource(normals: nor.map { $0.scn })],
+            sources: sources,
             elements: [SCNGeometryElement(indices: idx, primitiveType: .triangles)]
         )
         g.materials = [material]
@@ -137,6 +174,7 @@ struct Mesh {
                 if noise > 0 { rr *= 1 + noise * (hash01(i &* 131 &+ k, seed) * 2 - 1) }
                 pos.append(c + d * rr)
                 nor.append(d)
+                if let pc = pointColors { col.append(pc[i]) }
             }
         }
         let s = UInt32(sides)
@@ -163,6 +201,7 @@ struct Mesh {
             pos.append(pts[i] + c * hw)
             let nn = safeNormalize(simd_cross(f.t[i], c), f.n[i])
             nor.append(nn); nor.append(nn)
+            if let pc = pointColors { col.append(pc[i]); col.append(pc[i]) }
         }
         for j in 0..<UInt32(range.count - 1) {
             let a = base + 2 * j, b = a + 1, c = a + 2, d = a + 3
@@ -170,7 +209,7 @@ struct Mesh {
         }
     }
 
-    mutating func addCube(_ center: V3, _ half: Float) {
+    mutating func addCube(_ center: V3, _ half: Float, color: V3? = nil) {
         let faces: [(V3, V3, V3)] = [
             (V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)),
             (V3(-1, 0, 0), V3(0, 1, 0), V3(0, 0, -1)),
@@ -185,12 +224,13 @@ struct Mesh {
             for (a, b) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
                 pos.append(c + u * (a * half) + v * (b * half))
                 nor.append(nrm)
+                if let color { col.append(color) }
             }
             idx += [base, base + 1, base + 2, base, base + 2, base + 3]
         }
     }
 
-    mutating func addSphere(_ center: V3, _ r: Float, lat: Int = 6, lon: Int = 10) {
+    mutating func addSphere(_ center: V3, _ r: Float, lat: Int = 6, lon: Int = 10, color: V3? = nil) {
         let base = UInt32(pos.count)
         for i in 0...lat {
             let th = Float.pi * Float(i) / Float(lat)
@@ -199,6 +239,7 @@ struct Mesh {
                 let d = V3(sin(th) * cos(ph), cos(th), sin(th) * sin(ph))
                 pos.append(center + d * r)
                 nor.append(d)
+                if let color { col.append(color) }
             }
         }
         let row = UInt32(lon + 1)
@@ -214,7 +255,19 @@ struct Mesh {
 // MARK: - Materials
 
 enum BrushMaterials {
-    static func make(_ brush: Brush, _ c: UIColor) -> [SCNMaterial] {
+    static func make(_ brush: Brush, _ c: UIColor, rainbow: Bool = false) -> [SCNMaterial] {
+        if rainbow {
+            // 色は頂点カラーで付けるので、材質は白で作る
+            let w = UIColor.white
+            switch brush {
+            case .metallic, .voxelMetal: return [metal(UIColor(white: 0.85, alpha: 1), rainbow: true)]
+            case .neon:
+                let glow = flat(w, 0.35, depthWrite: false)
+                glow.blendMode = .add
+                return [flat(w, 1, depthWrite: true), glow]
+            default: return make(brush, w)
+            }
+        }
         switch brush {
         case .brush: return [pbr(c, 0.35, 0.05)]
         case .metallic: return [metal(c)]
@@ -250,14 +303,15 @@ enum BrushMaterials {
 
     /// 不透明でくっきり光る金属。周りの映り込みはカメラ映像ではなく、
     /// 色に合わせて作ったスタジオ風の景色を使う
-    private static func metal(_ c: UIColor) -> SCNMaterial {
+    private static func metal(_ c: UIColor, rainbow: Bool = false) -> SCNMaterial {
         let m = SCNMaterial()
         m.lightingModel = .blinn
-        m.diffuse.contents = c.blended(with: .black, amount: 0.7)
+        // レインボーは頂点カラーが diffuse に掛かるので、色が見えるよう明るめに
+        m.diffuse.contents = rainbow ? UIColor(white: 0.75, alpha: 1) : c.blended(with: .black, amount: 0.7)
         m.specular.contents = UIColor.white
         m.shininess = 80
         m.reflective.contents = MetalEnvironment.cubeMap(tint: c)
-        m.reflective.intensity = 1.0
+        m.reflective.intensity = rainbow ? 0.35 : 1.0
         m.fresnelExponent = 0
         m.transparency = 1
         m.writesToDepthBuffer = true
@@ -337,6 +391,10 @@ final class Stroke {
     let radius: Float
     let nib: V3
     let seed: Int
+    /// 描いている途中で色が虹色に変わる
+    let rainbow: Bool
+    /// 点ごとの色相（レインボー用。線の長さに沿って進む）
+    private(set) var hues: [Float] = []
     /// 描いた順番（消しゴムで分かれた線は元の順番を引き継ぐ）
     let order: Int
     private static var nextOrder = 0
@@ -368,7 +426,7 @@ final class Stroke {
 
     var lastPoint: V3? { points.last }
 
-    init(brush: Brush, color: UIColor, radius: Float, nib: V3,
+    init(brush: Brush, color: UIColor, radius: Float, nib: V3, rainbow: Bool = false,
          seed: Int = Int.random(in: 0..<1_000_000), order: Int? = nil) {
         if let order {
             self.order = order
@@ -381,14 +439,17 @@ final class Stroke {
         self.radius = radius
         self.nib = nib
         self.seed = seed
-        self.materials = BrushMaterials.make(brush, color)
+        self.rainbow = rainbow
+        self.materials = BrushMaterials.make(brush, color, rainbow: rainbow)
     }
 
     /// 消しゴムで分割された一部から新しい線を作る
-    convenience init(fragmentOf s: Stroke, points: [V3], views: [V3]) {
-        self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, seed: s.seed, order: s.order)
+    convenience init(fragmentOf s: Stroke, points: [V3], views: [V3], hues: [Float]) {
+        self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, rainbow: s.rainbow,
+                  seed: s.seed, order: s.order)
         self.points = points
         self.views = views
+        self.hues = hues.count == points.count ? hues : [Float](repeating: 0, count: points.count)
         finished = true
         chunkStarts = [0]
         while points.count - chunkStarts[chunkStarts.count - 1] > Stroke.chunkSize {
@@ -400,6 +461,11 @@ final class Stroke {
 
     /// 点を追加するだけ（形の作り直しは flush でまとめて行う）
     func add(_ p: V3, view: V3) {
+        if let last = points.last, let lh = hues.last {
+            hues.append(lh + simd_distance(last, p) / Rainbow.period)
+        } else {
+            hues.append(0)
+        }
         points.append(p)
         views.append(safeNormalize(view, V3(0, 0, -1)))
         if dirtyFrom == nil { dirtyFrom = max(0, points.count - 2) }
@@ -519,7 +585,8 @@ final class Stroke {
         for (k, owner) in zip(voxelKeys, voxelOwner) where own.contains(owner) && !hiddenVoxels.contains(k) {
             let center = (V3(Float(k.x), Float(k.y), Float(k.z)) + 0.5) * s
             let shade = Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * Float(kinds)) % kinds
-            ms[shade].addCube(center, s * 0.5)
+            let tint: V3? = rainbow && owner < hues.count ? Rainbow.color(hues[owner]) : nil
+            ms[shade].addCube(center, s * 0.5, color: tint)
         }
         var out: [(SCNGeometry, Int)] = []
         for (i, m) in ms.enumerated() {
@@ -539,6 +606,13 @@ final class Stroke {
         let finished = self.finished
         let views = self.views
         var out: [(SCNGeometry, Int)] = []
+        // レインボー：点ごとの色（頂点カラー）
+        let pcs: [V3]? = rainbow && hues.count == n ? hues.map(Rainbow.color) : nil
+        func mesh() -> Mesh {
+            var m = Mesh()
+            m.pointColors = pcs
+            return m
+        }
 
         func emit(_ m: Mesh, _ mi: Int, _ order: Int = 0) {
             if let g = m.geometry(materials[mi]) { out.append((g, order)) }
@@ -547,6 +621,7 @@ final class Stroke {
         // エアブラシ：細かい点を霧のように散らす
         func spray(_ idxs: Range<Int>, along alongScale: Float) {
             var sp: [SCNVector3] = []
+            var spc: [V3] = []
             // 太さに比例して広がる面積（≈r²）に合わせて点の数を増やし、
             // 太くしても密度（色の濃さ）が落ちないようにする
             let k = r / 0.005
@@ -561,6 +636,7 @@ final class Stroke {
                     let along = (hash01(h, seed &+ 4) - 0.5) * alongScale
                     let dir = cos(a) * f.n[i] + sin(a) * f.b[i]
                     sp.append((pts[i] + dir * d + f.t[i] * along).scn)
+                    if let pcs { spc.append(pcs[i]) }
                 }
             }
             guard !sp.isEmpty else { return }
@@ -568,7 +644,9 @@ final class Stroke {
             el.pointSize = CGFloat(r * 0.45)
             el.minimumPointScreenSpaceRadius = 1
             el.maximumPointScreenSpaceRadius = 8
-            let g = SCNGeometry(sources: [SCNGeometrySource(vertices: sp)], elements: [el])
+            var srcs = [SCNGeometrySource(vertices: sp)]
+            if !spc.isEmpty { srcs.append(Rainbow.colorSource(spc)) }
+            let g = SCNGeometry(sources: srcs, elements: [el])
             g.materials = [materials[0]]
             out.append((g, 3))
         }
@@ -588,11 +666,11 @@ final class Stroke {
             case .neon: rr = r * 0.75
             default: rr = r
             }
-            m.addSphere(pts[0], rr)
+            m.addSphere(pts[0], rr, color: pcs?[0])
             emit(m, 0)
             if brush == .neon {
                 var g = Mesh()
-                g.addSphere(pts[0], r * 2.4)
+                g.addSphere(pts[0], r * 2.4, color: pcs?[0])
                 emit(g, 1, 10)
             }
             return out
@@ -614,18 +692,18 @@ final class Stroke {
 
         switch brush {
         case .brush:
-            var m = Mesh()
+            var m = mesh()
             m.addTube(pts, f, range, sides: 10, radius: { r * taper($0, 0.2) })
             emit(m, 0)
 
         case .metallic:
-            var m = Mesh()
+            var m = mesh()
             m.addTube(pts, f, range, sides: 14, radius: { r * taper($0, 0.6, 4) })
             emit(m, 0)
 
         case .calligraphyBrush:
             let nibV = nib
-            var m = Mesh()
+            var m = mesh()
             m.addRibbon(pts, f, range, cross: { _ in nibV }, halfWidth: { r * 1.9 * taper($0, 0.04, 10) })
             emit(m, 0)
 
@@ -633,18 +711,18 @@ final class Stroke {
             spray(own, along: r * 1.4)
 
         case .marker:
-            var m = Mesh()
+            var m = mesh()
             m.addRibbon(pts, f, range, cross: facing, halfWidth: { _ in r * 1.6 })
             emit(m, 0, 4)
 
         case .pencil:
-            var m = Mesh()
+            var m = mesh()
             let pr = max(r * 0.32, 0.0007)
             m.addTube(pts, f, range, sides: 5, noise: 0.3, seed: seed, radius: { pr * taper($0, 0.5, 4) })
             emit(m, 0)
 
         case .watercolor:
-            var inner = Mesh(), outer = Mesh()
+            var inner = mesh(), outer = mesh()
             inner.addRibbon(pts, f, range, cross: facing, halfWidth: { i in
                 r * 1.7 * (0.75 + 0.5 * valueNoise(Float(i) * 0.12, seed)) * taper(i, 0.3, 10)
             })
@@ -655,14 +733,14 @@ final class Stroke {
             emit(inner, 0, 6)
 
         case .neon:
-            var core = Mesh(), glow = Mesh()
+            var core = mesh(), glow = mesh()
             core.addTube(pts, f, range, sides: 8, radius: { r * 0.75 * taper($0, 0.5, 4) })
             glow.addTube(pts, f, range, sides: 8, radius: { r * 2.4 * taper($0, 0.5, 4) })
             emit(core, 0)
             emit(glow, 1, 10)
 
         case .ribbon:
-            var m = Mesh()
+            var m = mesh()
             m.addRibbon(pts, f, range, cross: { f.n[$0] }, halfWidth: { r * 2.2 * taper($0, 0.15, 8) })
             emit(m, 0)
 
@@ -672,7 +750,7 @@ final class Stroke {
         case .dots:
             var m = Mesh()
             for i in own where i % 4 == 0 {
-                m.addSphere(pts[i], r * 1.1)
+                m.addSphere(pts[i], r * 1.1, color: pcs?[i])
             }
             emit(m, 0)
         }
@@ -702,13 +780,13 @@ struct ShapeParams {
 
 extension Stroke {
     static func shape(_ sp: ShapeParams, brush: Brush, color: UIColor, radius: Float,
-                      nib: V3, order: Int? = nil) -> Stroke {
+                      nib: V3, rainbow: Bool = false, order: Int? = nil) -> Stroke {
         let spacing = max(0.0015, radius * 0.6)
         let approx = simd_length(sp.c - sp.a) + simd_length(sp.b - sp.c)
         let count = min(4000, max(2, Int(ceil(approx / spacing)) + 1))
         let fallback = safeNormalize(sp.mid - sp.origin, V3(0, 0, -1))
 
-        let st = Stroke(brush: brush, color: color, radius: radius, nib: nib, order: order)
+        let st = Stroke(brush: brush, color: color, radius: radius, nib: nib, rainbow: rainbow, order: order)
         for i in 0..<count {
             let p = sp.point(Float(i) / Float(count - 1))
             st.add(p, view: safeNormalize(p - sp.origin, fallback))
@@ -720,6 +798,6 @@ extension Stroke {
 
     /// 同じ見た目のまま、形だけ変えた線を作る
     func reshaped(_ sp: ShapeParams) -> Stroke {
-        Stroke.shape(sp, brush: brush, color: color, radius: radius, nib: nib, order: order)
+        Stroke.shape(sp, brush: brush, color: color, radius: radius, nib: nib, rainbow: rainbow, order: order)
     }
 }

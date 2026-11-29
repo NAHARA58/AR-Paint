@@ -118,6 +118,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     @Published var bend: Double = 30 { didSet { enqueue(.setBend(Float(bend))) } }
     @Published var brush: Brush = .brush
     @Published var color: Color = Color(red: 1.0, green: 0.3, blue: 0.55)
+    /// レインボー（描いている途中で色が虹色に変わる）
+    @Published var rainbow = false
     /// 線の太さ（半径・メートル）
     @Published var radius: Double = 0.005
     /// 指からどれだけ先に描くか（メートル）
@@ -148,6 +150,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     private struct PenSettings {
         let brush: Brush
         let color: UIColor
+        let rainbow: Bool
         let radius: Float
         let distance: Float
     }
@@ -332,7 +335,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             if editMode {
                 enqueue(.editBegin(last))
             } else if tool == .pen {
-                let s = PenSettings(brush: brush, color: UIColor(color),
+                let s = PenSettings(brush: brush, color: UIColor(color), rainbow: rainbow,
                                     radius: Float(radius), distance: Float(distance))
                 if drawMode == .free {
                     enqueue(.beginPen(last, s))
@@ -511,7 +514,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
 
     private func beginStroke(_ s: PenSettings, ray: CameraRay) {
         // カリグラフィのペン先は画面に対して45°
-        let stroke = Stroke(brush: s.brush, color: s.color, radius: s.radius, nib: nibVector(ray))
+        let stroke = Stroke(brush: s.brush, color: s.color, radius: s.radius, nib: nibVector(ray),
+                            rainbow: s.rainbow)
         sceneView.scene.rootNode.addChildNode(stroke.node)
         current = stroke
     }
@@ -584,7 +588,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         let sphere = SCNSphere(radius: CGFloat(max(s.radius * 1.3, 0.004)))
         let m = SCNMaterial()
         m.lightingModel = .constant
-        m.diffuse.contents = s.color
+        m.diffuse.contents = s.rainbow ? UIColor.red : s.color
         sphere.materials = [m]
         let n = SCNNode(geometry: sphere)
         n.simdPosition = p
@@ -671,7 +675,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         let c = mid + perp * h
 
         let sp = ShapeParams(a: a, b: b, c: c, isCurve: sh.mode == .curve, origin: origin)
-        return Stroke.shape(sp, brush: s.brush, color: s.color, radius: s.radius, nib: sh.nib)
+        return Stroke.shape(sp, brush: s.brush, color: s.color, radius: s.radius, nib: sh.nib,
+                            rainbow: s.rainbow)
     }
 
     // MARK: 調整モード（描画スレッド）
@@ -774,7 +779,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
                 let delta = target - d.grab
                 newPts = pts.map { $0 + delta }
             }
-            st = Stroke(fragmentOf: d.original, points: newPts, views: d.original.views)
+            st = Stroke(fragmentOf: d.original, points: newPts, views: d.original.views,
+                        hues: d.original.hues)
         }
 
         d.original.node.isHidden = true
@@ -923,19 +929,21 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             }
 
             // 残った部分を新しい線に分ける
-            var segP: [V3] = [], segV: [V3] = []
+            var segP: [V3] = [], segV: [V3] = [], segH: [Float] = []
+            let hues = s.hues
             func flushSegment() {
                 if segP.count >= 2 {
-                    let ns = Stroke(fragmentOf: s, points: segP, views: segV)
+                    let ns = Stroke(fragmentOf: s, points: segP, views: segV, hues: segH)
                     sceneView.scene.rootNode.addChildNode(ns.node)
                     result.append(ns)
                     eraseAdded.append(ns)
                 }
-                segP = []; segV = []
+                segP = []; segV = []; segH = []
             }
             for i in pts.indices {
                 if keep[i] {
                     segP.append(pts[i]); segV.append(s.views[i])
+                    if i < hues.count { segH.append(hues[i]) }
                 } else {
                     flushSegment()
                 }
