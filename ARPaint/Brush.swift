@@ -3,10 +3,7 @@ import SwiftUI
 enum Brush: String, CaseIterable, Identifiable {
     case brush
     case calligraphyBrush
-    case calligraphyPen
     case airbrush
-    case oil
-    case crayon
     case marker
     case pencil
     case watercolor
@@ -20,10 +17,7 @@ enum Brush: String, CaseIterable, Identifiable {
         switch self {
         case .brush: return "ブラシ"
         case .calligraphyBrush: return "カリグラフィ ブラシ"
-        case .calligraphyPen: return "カリグラフィ ペン"
         case .airbrush: return "エアブラシ"
-        case .oil: return "油彩ブラシ"
-        case .crayon: return "クレヨン"
         case .marker: return "マーカー"
         case .pencil: return "鉛筆"
         case .watercolor: return "水彩ブラシ"
@@ -64,9 +58,8 @@ struct BrushPreview: View {
             switch brush {
             case .brush:
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 5, lineCap: .round))
-            case .calligraphyBrush, .calligraphyPen:
-                let n = brush == .calligraphyPen ? 6 : 4
-                for d in -n...n {
+            case .calligraphyBrush:
+                for d in -4...4 {
                     let o = CGFloat(d) * 0.55
                     ctx.stroke(path.offsetBy(dx: o, dy: -o), with: .color(color), lineWidth: 1.3)
                 }
@@ -78,16 +71,6 @@ struct BrushPreview: View {
                     let rect = CGRect(x: c.x + cos(a) * r, y: c.y + sin(a) * r, width: 1.4, height: 1.4)
                     ctx.fill(Path(ellipseIn: rect), with: .color(color.opacity(0.75)))
                 }
-            case .oil:
-                for k in 0..<5 {
-                    ctx.stroke(path.offsetBy(dx: 0, dy: CGFloat(k - 2) * 1.6),
-                               with: .color(color.opacity(0.55 + 0.15 * Double(k % 3))),
-                               style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                }
-            case .crayon:
-                ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 6, lineCap: .round, dash: [2, 1.2]))
-                ctx.stroke(path.offsetBy(dx: 0.8, dy: 0.8), with: .color(color.opacity(0.6)),
-                           style: StrokeStyle(lineWidth: 4, dash: [1, 2]))
             case .marker:
                 ctx.stroke(path, with: .color(color.opacity(0.85)), style: StrokeStyle(lineWidth: 9, lineCap: .butt))
             case .pencil:

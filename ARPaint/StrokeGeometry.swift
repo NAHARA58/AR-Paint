@@ -182,13 +182,8 @@ enum BrushMaterials {
     static func make(_ brush: Brush, _ c: UIColor) -> [SCNMaterial] {
         switch brush {
         case .brush: return [pbr(c, 0.35, 0.05)]
-        case .calligraphyBrush, .calligraphyPen: return [pbr(c, 0.5, 0)]
+        case .calligraphyBrush: return [pbr(c, 0.5, 0)]
         case .airbrush: return [flat(c, 0.65, depthWrite: false)]
-        case .oil:
-            return [pbr(c.blended(with: .black, amount: 0.2), 0.22, 0),
-                    pbr(c, 0.22, 0),
-                    pbr(c.blended(with: .white, amount: 0.25), 0.22, 0)]
-        case .crayon: return [pbr(c, 1.0, 0)]
         case .marker: return [flat(c, 0.85, depthWrite: false)]
         case .pencil: return [pbr(c.blended(with: UIColor(white: 0.25, alpha: 1), amount: 0.35), 0.6, 0.45)]
         case .watercolor: return [flat(c, 0.3, depthWrite: false), flat(c, 0.13, depthWrite: false)]
@@ -347,7 +342,7 @@ final class Stroke {
             let rr: Float
             switch brush {
             case .pencil: rr = max(r * 0.32, 0.0007)
-            case .calligraphyBrush, .calligraphyPen, .airbrush: rr = r * 0.6
+            case .calligraphyBrush, .airbrush: rr = r * 0.6
             case .neon: rr = r * 0.75
             default: rr = r
             }
@@ -387,12 +382,6 @@ final class Stroke {
             m.addRibbon(pts, f, range, cross: { _ in nibV }, halfWidth: { r * 1.9 * taper($0, 0.04, 10) })
             emit(m, 0)
 
-        case .calligraphyPen:
-            let nibV = nib
-            var m = Mesh()
-            m.addRibbon(pts, f, range, cross: { _ in nibV }, halfWidth: { _ in r * 1.5 })
-            emit(m, 0)
-
         case .airbrush:
             var sp: [SCNVector3] = []
             for i in own {
@@ -415,32 +404,6 @@ final class Stroke {
                 g.materials = [materials[0]]
                 out.append((g, 3))
             }
-
-        case .oil:
-            var ms = [Mesh(), Mesh(), Mesh()]
-            let bristles = 8
-            for k in 0..<bristles {
-                let u = Float(k) / Float(bristles - 1) * 2 - 1
-                let depth = (hash01(k, seed &+ 7) - 0.5) * r * 0.8
-                let br = r * (0.28 + 0.14 * hash01(k, seed &+ 8))
-                let s0 = Int(hash01(k, seed &+ 9) * 4)
-                let e0 = finished ? Int(hash01(k, seed &+ 10) * 4) : 0
-                let lo = max(range.lowerBound, s0)
-                let hi = min(range.upperBound, n - e0)
-                if hi - lo < 2 { continue }
-                ms[k % 3].addTube(pts, f, lo..<hi, sides: 5, radius: { _ in br }, offset: { i in
-                    let c = facing(i)
-                    let w = taper(i, 0.45)
-                    let nn = simd_cross(f.t[i], c)
-                    return c * (u * r * 1.25 * w) + nn * depth
-                })
-            }
-            for (mi, m) in ms.enumerated() { emit(m, mi) }
-
-        case .crayon:
-            var m = Mesh()
-            m.addTube(pts, f, range, sides: 7, noise: 0.35, seed: seed, radius: { r * 0.95 * taper($0, 0.6, 4) })
-            emit(m, 0)
 
         case .marker:
             var m = Mesh()
