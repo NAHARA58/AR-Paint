@@ -3,14 +3,15 @@ import ARKit
 
 struct ARViewContainer: UIViewRepresentable {
     let controller: PaintController
-    func makeUIView(context: Context) -> ARSCNView { controller.sceneView }
-    func updateUIView(_ uiView: ARSCNView, context: Context) {}
+    func makeUIView(context: Context) -> PaintSceneView { controller.sceneView }
+    func updateUIView(_ uiView: PaintSceneView, context: Context) {}
 }
 
 struct ContentView: View {
     @StateObject private var paint = PaintController()
     @State private var confirmClear = false
     @State private var panelOpen = true
+    @State private var showBrushes = false
 
     private let palette: [Color] = [
         Color(red: 1.0, green: 0.3, blue: 0.55),
@@ -33,9 +34,8 @@ struct ContentView: View {
                 topBar
                 if let msg = paint.trackingMessage {
                     pill(msg, icon: "viewfinder")
-                } else if paint.strokeCount == 0 {
-                    pill(paint.mode == .air ? "画面をなぞって空間に描こう" : "壁や床をなぞって描こう",
-                         icon: "hand.draw")
+                } else if !paint.hasStrokes {
+                    pill("画面をなぞって空間に描こう", icon: "hand.draw")
                 }
                 Spacer()
                 if let toast = paint.toast {
@@ -48,6 +48,7 @@ struct ContentView: View {
             .padding(.vertical, 8)
             .animation(.easeOut(duration: 0.2), value: paint.toast)
             .animation(.easeOut(duration: 0.2), value: panelOpen)
+            .animation(.easeOut(duration: 0.2), value: paint.tool)
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
@@ -59,14 +60,17 @@ struct ContentView: View {
             Button("消して位置もリセット", role: .destructive) { paint.resetWorld() }
             Button("キャンセル", role: .cancel) {}
         }
+        .sheet(isPresented: $showBrushes) {
+            BrushPicker(selected: $paint.brush, color: paint.color)
+        }
     }
 
     // MARK: 上部ボタン
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            circleButton("arrow.uturn.backward", disabled: paint.strokeCount == 0) { paint.undo() }
-            circleButton("trash", disabled: paint.strokeCount == 0) { confirmClear = true }
+            circleButton("arrow.uturn.backward", disabled: !paint.canUndo) { paint.undo() }
+            circleButton("trash", disabled: !paint.hasStrokes) { confirmClear = true }
             Spacer()
             circleButton("camera.fill") { paint.saveSnapshot() }
         }
@@ -76,9 +80,9 @@ struct ContentView: View {
 
     private var bottomPanel: some View {
         VStack(spacing: 14) {
-            HStack {
-                Picker("モード", selection: $paint.mode) {
-                    ForEach(DrawMode.allCases) { Text($0.rawValue).tag($0) }
+            HStack(spacing: 10) {
+                Picker("ツール", selection: $paint.tool) {
+                    ForEach(Tool.allCases) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
 
@@ -93,48 +97,94 @@ struct ContentView: View {
             }
 
             if panelOpen {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(palette.indices, id: \.self) { i in
-                            swatch(palette[i])
-                        }
-                        ColorPicker("", selection: $paint.color, supportsOpacity: false)
-                            .labelsHidden()
-                            .frame(width: 34, height: 34)
-                    }
-                    .padding(.vertical, 2)
+                if paint.tool == .pen {
+                    penControls
+                } else {
+                    eraserControls
                 }
-
-                HStack(spacing: 12) {
-                    Circle()
-                        .fill(paint.color)
-                        .frame(width: CGFloat(4 + paint.radius * 1400),
-                               height: CGFloat(4 + paint.radius * 1400))
-                        .frame(width: 34, height: 34)
-                    Slider(value: $paint.radius, in: 0.0015...0.02)
-                    Text("太さ").font(.caption).foregroundStyle(.secondary)
-                }
-
-                if paint.mode == .air {
-                    HStack(spacing: 12) {
-                        Image(systemName: "arrow.up.and.down.and.sparkles")
-                            .frame(width: 34)
-                        Slider(value: $paint.distance, in: 0.1...1.5)
-                        Text(String(format: "%.0fcm", paint.distance * 100))
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                            .frame(width: 44, alignment: .trailing)
-                    }
-                }
-
-                Toggle(isOn: $paint.neon) {
-                    Label("ネオン", systemImage: "sparkles")
-                }
-                .tint(paint.color)
             }
         }
         .padding(16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private var penControls: some View {
+        VStack(spacing: 14) {
+            Button {
+                showBrushes = true
+            } label: {
+                HStack {
+                    Text(paint.brush.name)
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    BrushPreview(brush: paint.brush, color: paint.color)
+                        .frame(width: 110, height: 28)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .foregroundStyle(.white)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(palette.indices, id: \.self) { i in
+                        swatch(palette[i])
+                    }
+                    ColorPicker("", selection: $paint.color, supportsOpacity: false)
+                        .labelsHidden()
+                        .frame(width: 34, height: 34)
+                }
+                .padding(.vertical, 2)
+            }
+
+            HStack(spacing: 12) {
+                Circle()
+                    .fill(paint.color)
+                    .frame(width: CGFloat(4 + paint.radius * 1400),
+                           height: CGFloat(4 + paint.radius * 1400))
+                    .frame(width: 44, height: 34)
+                Slider(value: $paint.radius, in: 0.0015...0.02)
+                Text("太さ")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34)
+            }
+
+            HStack(spacing: 12) {
+                Text(String(format: "%.0fcm", paint.distance * 100))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44)
+                Slider(value: $paint.distance, in: 0.1...1.5)
+                Image(systemName: "arrow.up.and.down.and.sparkles")
+                    .foregroundStyle(.secondary)
+                    .frame(width: 34)
+            }
+        }
+    }
+
+    private var eraserControls: some View {
+        VStack(spacing: 14) {
+            Text("消したい線を指でなぞってください")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(spacing: 12) {
+                Circle()
+                    .stroke(.white, lineWidth: 2)
+                    .frame(width: CGFloat(paint.eraserSize * 0.6), height: CGFloat(paint.eraserSize * 0.6))
+                    .frame(width: 44, height: 40)
+                Slider(value: $paint.eraserSize, in: 12...70)
+                Text("大きさ")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 40)
+            }
+        }
     }
 
     // MARK: パーツ
@@ -171,5 +221,34 @@ struct ContentView: View {
             .padding(.vertical, 8)
             .background(.ultraThinMaterial, in: Capsule())
             .allowsHitTesting(false)
+    }
+}
+
+struct BrushPicker: View {
+    @Binding var selected: Brush
+    let color: Color
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            List(Brush.allCases) { b in
+                Button {
+                    selected = b
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(b.name)
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        BrushPreview(brush: b, color: color)
+                            .frame(width: 120, height: 30)
+                    }
+                }
+                .listRowBackground(b == selected ? Color.accentColor.opacity(0.2) : Color(.secondarySystemGroupedBackground))
+            }
+            .navigationTitle("ブラシ")
+            .navigationBarTitleDisplayMode(.inline)
+        }
+        .presentationDetents([.medium, .large])
     }
 }

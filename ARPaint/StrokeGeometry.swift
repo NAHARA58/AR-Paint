@@ -2,200 +2,43 @@ import SceneKit
 import UIKit
 import simd
 
-// MARK: - SIMD helpers
+typealias V3 = SIMD3<Float>
+
+// MARK: - Helpers
 
 extension SIMD3 where Scalar == Float {
-    init(_ v: SCNVector3) { self.init(v.x, v.y, v.z) }
     var scn: SCNVector3 { SCNVector3(x, y, z) }
 }
 
-// MARK: - Tube mesh builder
+@inline(__always) func v3(_ v: SCNVector3) -> V3 { V3(Float(v.x), Float(v.y), Float(v.z)) }
 
-/// 点列からチューブ状のメッシュを作る
-enum TubeBuilder {
-    static func geometry(points: [SIMD3<Float>], radius: Float, sides: Int = 10) -> SCNGeometry? {
-        guard points.count >= 2 else { return nil }
-
-        var vertices: [SCNVector3] = []
-        var normals: [SCNVector3] = []
-        var indices: [UInt32] = []
-        vertices.reserveCapacity(points.count * sides)
-        normals.reserveCapacity(points.count * sides)
-        indices.reserveCapacity((points.count - 1) * sides * 6)
-
-        var prevTangent = safeNormalize(points[1] - points[0], fallback: SIMD3(0, 0, 1))
-        var frameNormal = perpendicular(to: prevTangent)
-
-        for i in 0..<points.count {
-            let raw: SIMD3<Float>
-            if i == 0 {
-                raw = points[1] - points[0]
-            } else if i == points.count - 1 {
-                raw = points[i] - points[i - 1]
-            } else {
-                raw = points[i + 1] - points[i - 1]
-            }
-            let tangent = safeNormalize(raw, fallback: prevTangent)
-
-            // 簡易的な平行移動フレーム（ねじれを抑える）
-            var n = frameNormal - simd_dot(frameNormal, tangent) * tangent
-            if simd_length(n) < 1e-4 { n = perpendicular(to: tangent) }
-            n = simd_normalize(n)
-            let b = simd_cross(tangent, n)
-            frameNormal = n
-            prevTangent = tangent
-
-            let p = points[i]
-            for k in 0..<sides {
-                let a = Float(k) / Float(sides) * 2 * .pi
-                let dir = cos(a) * n + sin(a) * b
-                vertices.append((p + dir * radius).scn)
-                normals.append(dir.scn)
-            }
-        }
-
-        let s = UInt32(sides)
-        for i in 0..<UInt32(points.count - 1) {
-            for k in 0..<s {
-                let k2 = (k + 1) % s
-                let a = i * s + k
-                let b = i * s + k2
-                let c = (i + 1) * s + k
-                let d = (i + 1) * s + k2
-                indices += [a, c, b, b, c, d]
-            }
-        }
-
-        let geo = SCNGeometry(
-            sources: [SCNGeometrySource(vertices: vertices), SCNGeometrySource(normals: normals)],
-            elements: [SCNGeometryElement(indices: indices, primitiveType: .triangles)]
-        )
-        return geo
-    }
-
-    private static func safeNormalize(_ v: SIMD3<Float>, fallback: SIMD3<Float>) -> SIMD3<Float> {
-        let l = simd_length(v)
-        return l > 1e-6 ? v / l : fallback
-    }
-
-    private static func perpendicular(to v: SIMD3<Float>) -> SIMD3<Float> {
-        let axis: SIMD3<Float> = abs(v.y) < 0.9 ? SIMD3(0, 1, 0) : SIMD3(1, 0, 0)
-        return simd_normalize(simd_cross(v, axis))
-    }
+@inline(__always) func safeNormalize(_ v: V3, _ fallback: V3) -> V3 {
+    let l = simd_length(v)
+    return l > 1e-6 ? v / l : fallback
 }
 
-// MARK: - Stroke
+@inline(__always) func perpendicular(to v: V3) -> V3 {
+    let axis: V3 = abs(v.y) < 0.9 ? V3(0, 1, 0) : V3(1, 0, 0)
+    return simd_normalize(simd_cross(v, axis))
+}
 
-/// 1本の線。長くなったらチャンクに分けて再構築コストを抑える
-final class Stroke {
-    let node = SCNNode()
-    let radius: Float
-    let neon: Bool
+/// 決まった値を返す疑似乱数（0...1）
+@inline(__always) func hash01(_ a: Int, _ b: Int) -> Float {
+    var h = (UInt64(bitPattern: Int64(a)) &* 0x9E37_79B9_7F4A_7C15) ^ (UInt64(bitPattern: Int64(b)) &* 0xC2B2_AE3D_27D4_EB4F)
+    h ^= h >> 29
+    h = h &* 0xBF58_476D_1CE4_E5B9
+    h ^= h >> 32
+    return Float(h & 0xFFFFFF) / Float(0xFFFFFF)
+}
 
-    private(set) var pointCount = 0
-    private(set) var lastPoint: SIMD3<Float>?
-
-    private var chunkPoints: [SIMD3<Float>] = []
-    private var coreNode: SCNNode?
-    private var glowNode: SCNNode?
-
-    private let coreMaterial: SCNMaterial
-    private let glowMaterial: SCNMaterial?
-    private static let maxChunkPoints = 160
-
-    init(color: UIColor, radius: Float, neon: Bool) {
-        self.radius = radius
-        self.neon = neon
-
-        let m = SCNMaterial()
-        m.isDoubleSided = true
-        if neon {
-            // 芯は白っぽく明るく
-            m.lightingModel = .constant
-            m.diffuse.contents = color.blended(with: .white, amount: 0.55)
-        } else {
-            m.lightingModel = .physicallyBased
-            m.diffuse.contents = color
-            m.roughness.contents = 0.35
-            m.metalness.contents = 0.05
-        }
-        coreMaterial = m
-
-        if neon {
-            let g = SCNMaterial()
-            g.lightingModel = .constant
-            g.diffuse.contents = color
-            g.transparency = 0.35
-            g.blendMode = .add
-            g.writesToDepthBuffer = false
-            g.isDoubleSided = true
-            glowMaterial = g
-        } else {
-            glowMaterial = nil
-        }
-    }
-
-    func add(_ p: SIMD3<Float>) {
-        if lastPoint == nil { addCap(at: p) }
-        chunkPoints.append(p)
-        lastPoint = p
-        pointCount += 1
-        rebuildChunk()
-
-        if chunkPoints.count >= Stroke.maxChunkPoints {
-            // チャンクを確定し、継ぎ目を球で隠して次へ
-            addCap(at: p)
-            coreNode = nil
-            glowNode = nil
-            chunkPoints = Array(chunkPoints.suffix(2))
-        }
-    }
-
-    func finish() {
-        if let p = lastPoint, pointCount > 1 { addCap(at: p) }
-    }
-
-    private func rebuildChunk() {
-        guard let core = TubeBuilder.geometry(points: chunkPoints, radius: radius) else { return }
-        core.materials = [coreMaterial]
-        if coreNode == nil {
-            let n = SCNNode()
-            node.addChildNode(n)
-            coreNode = n
-        }
-        coreNode?.geometry = core
-
-        if let glowMaterial,
-           let glow = TubeBuilder.geometry(points: chunkPoints, radius: radius * 2.4, sides: 8) {
-            glow.materials = [glowMaterial]
-            if glowNode == nil {
-                let n = SCNNode()
-                n.renderingOrder = 10
-                node.addChildNode(n)
-                glowNode = n
-            }
-            glowNode?.geometry = glow
-        }
-    }
-
-    private func addCap(at p: SIMD3<Float>) {
-        let sphere = SCNSphere(radius: CGFloat(radius))
-        sphere.segmentCount = 12
-        sphere.materials = [coreMaterial]
-        let n = SCNNode(geometry: sphere)
-        n.simdPosition = p
-        node.addChildNode(n)
-
-        if let glowMaterial {
-            let g = SCNSphere(radius: CGFloat(radius * 2.4))
-            g.segmentCount = 10
-            g.materials = [glowMaterial]
-            let gn = SCNNode(geometry: g)
-            gn.renderingOrder = 10
-            gn.simdPosition = p
-            node.addChildNode(gn)
-        }
-    }
+/// なめらかなノイズ（0...1）
+func valueNoise(_ x: Float, _ seed: Int) -> Float {
+    let fl = floor(x)
+    let i = Int(fl)
+    let f = x - fl
+    let u = f * f * (3 - 2 * f)
+    let a = hash01(i, seed), b = hash01(i + 1, seed)
+    return a + (b - a) * u
 }
 
 extension UIColor {
@@ -205,9 +48,441 @@ extension UIColor {
         getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
         other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
         let t = max(0, min(1, amount))
-        return UIColor(red: r1 + (r2 - r1) * t,
-                       green: g1 + (g2 - g1) * t,
-                       blue: b1 + (b2 - b1) * t,
-                       alpha: a1)
+        return UIColor(red: r1 + (r2 - r1) * t, green: g1 + (g2 - g1) * t, blue: b1 + (b2 - b1) * t, alpha: 1)
+    }
+}
+
+// MARK: - Frames（線に沿った向き）
+
+struct Frames {
+    var t: [V3] = []
+    var n: [V3] = []
+    var b: [V3] = []
+
+    init(points: [V3], firstView: V3?) {
+        let c = points.count
+        guard c > 0 else { return }
+        t.reserveCapacity(c); n.reserveCapacity(c); b.reserveCapacity(c)
+
+        var prevT = V3(0, 0, 1)
+        if c >= 2 { prevT = safeNormalize(points[1] - points[0], prevT) }
+        var nrm = perpendicular(to: prevT)
+        if let v = firstView {
+            // 最初は画面に向くように
+            let c0 = simd_cross(prevT, v)
+            if simd_length(c0) > 1e-4 { nrm = simd_normalize(c0) }
+        }
+
+        for i in 0..<c {
+            let raw: V3
+            if c == 1 { raw = prevT }
+            else if i == 0 { raw = points[1] - points[0] }
+            else if i == c - 1 { raw = points[i] - points[i - 1] }
+            else { raw = points[i + 1] - points[i - 1] }
+            let tan = safeNormalize(raw, prevT)
+            var nn = nrm - simd_dot(nrm, tan) * tan
+            if simd_length(nn) < 1e-4 { nn = perpendicular(to: tan) }
+            nn = simd_normalize(nn)
+            t.append(tan); n.append(nn); b.append(simd_cross(tan, nn))
+            nrm = nn; prevT = tan
+        }
+    }
+}
+
+// MARK: - Mesh
+
+struct Mesh {
+    var pos: [V3] = []
+    var nor: [V3] = []
+    var idx: [UInt32] = []
+
+    func geometry(_ material: SCNMaterial) -> SCNGeometry? {
+        guard !idx.isEmpty else { return nil }
+        let g = SCNGeometry(
+            sources: [SCNGeometrySource(vertices: pos.map { $0.scn }),
+                      SCNGeometrySource(normals: nor.map { $0.scn })],
+            elements: [SCNGeometryElement(indices: idx, primitiveType: .triangles)]
+        )
+        g.materials = [material]
+        return g
+    }
+
+    mutating func addTube(_ pts: [V3], _ f: Frames, _ range: Range<Int>, sides: Int,
+                          noise: Float = 0, seed: Int = 0,
+                          radius: (Int) -> Float, offset: ((Int) -> V3)? = nil) {
+        guard range.count >= 2 else { return }
+        let base = UInt32(pos.count)
+        for i in range {
+            let c = pts[i] + (offset?(i) ?? V3(repeating: 0))
+            let r = radius(i)
+            for k in 0..<sides {
+                let a = Float(k) / Float(sides) * 2 * .pi
+                let d = cos(a) * f.n[i] + sin(a) * f.b[i]
+                var rr = r
+                if noise > 0 { rr *= 1 + noise * (hash01(i &* 131 &+ k, seed) * 2 - 1) }
+                pos.append(c + d * rr)
+                nor.append(d)
+            }
+        }
+        let s = UInt32(sides)
+        for j in 0..<UInt32(range.count - 1) {
+            for k in 0..<s {
+                let k2 = (k + 1) % s
+                let a = base + j * s + k
+                let b = base + j * s + k2
+                let c = base + (j + 1) * s + k
+                let d = base + (j + 1) * s + k2
+                idx += [a, c, b, b, c, d]
+            }
+        }
+    }
+
+    mutating func addRibbon(_ pts: [V3], _ f: Frames, _ range: Range<Int>,
+                            cross: (Int) -> V3, halfWidth: (Int) -> Float) {
+        guard range.count >= 2 else { return }
+        let base = UInt32(pos.count)
+        for i in range {
+            let c = cross(i)
+            let hw = halfWidth(i)
+            pos.append(pts[i] - c * hw)
+            pos.append(pts[i] + c * hw)
+            let nn = safeNormalize(simd_cross(f.t[i], c), f.n[i])
+            nor.append(nn); nor.append(nn)
+        }
+        for j in 0..<UInt32(range.count - 1) {
+            let a = base + 2 * j, b = a + 1, c = a + 2, d = a + 3
+            idx += [a, c, b, b, c, d]
+        }
+    }
+
+    mutating func addSphere(_ center: V3, _ r: Float, lat: Int = 6, lon: Int = 10) {
+        let base = UInt32(pos.count)
+        for i in 0...lat {
+            let th = Float.pi * Float(i) / Float(lat)
+            for j in 0...lon {
+                let ph = 2 * Float.pi * Float(j) / Float(lon)
+                let d = V3(sin(th) * cos(ph), cos(th), sin(th) * sin(ph))
+                pos.append(center + d * r)
+                nor.append(d)
+            }
+        }
+        let row = UInt32(lon + 1)
+        for i in 0..<UInt32(lat) {
+            for j in 0..<UInt32(lon) {
+                let a = base + i * row + j, b = a + 1, c = a + row, d = c + 1
+                idx += [a, c, b, b, c, d]
+            }
+        }
+    }
+}
+
+// MARK: - Materials
+
+enum BrushMaterials {
+    static func make(_ brush: Brush, _ c: UIColor) -> [SCNMaterial] {
+        switch brush {
+        case .brush: return [pbr(c, 0.35, 0.05)]
+        case .calligraphyBrush, .calligraphyPen: return [pbr(c, 0.5, 0)]
+        case .airbrush: return [flat(c, 0.65, depthWrite: false)]
+        case .oil:
+            return [pbr(c.blended(with: .black, amount: 0.2), 0.22, 0),
+                    pbr(c, 0.22, 0),
+                    pbr(c.blended(with: .white, amount: 0.25), 0.22, 0)]
+        case .crayon: return [pbr(c, 1.0, 0)]
+        case .marker: return [flat(c, 0.85, depthWrite: false)]
+        case .pencil: return [pbr(c.blended(with: UIColor(white: 0.25, alpha: 1), amount: 0.35), 0.6, 0.45)]
+        case .watercolor: return [flat(c, 0.3, depthWrite: false), flat(c, 0.13, depthWrite: false)]
+        case .neon:
+            let glow = flat(c, 0.35, depthWrite: false)
+            glow.blendMode = .add
+            return [flat(c.blended(with: .white, amount: 0.55), 1, depthWrite: true), glow]
+        case .ribbon: return [pbr(c, 0.2, 0.5)]
+        case .dots: return [pbr(c, 0.3, 0.1)]
+        }
+    }
+
+    private static func pbr(_ c: UIColor, _ rough: CGFloat, _ metal: CGFloat) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .physicallyBased
+        m.diffuse.contents = c
+        m.roughness.contents = rough
+        m.metalness.contents = metal
+        m.isDoubleSided = true
+        return m
+    }
+
+    private static func flat(_ c: UIColor, _ alpha: CGFloat, depthWrite: Bool) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = c
+        m.transparency = alpha
+        m.blendMode = .alpha
+        m.writesToDepthBuffer = depthWrite
+        m.isDoubleSided = true
+        return m
+    }
+}
+
+// MARK: - Stroke
+
+/// 1本の線。点のデータを持ち、ブラシに応じて形を作る。
+/// 長い線はチャンクに分け、描いている間は最後のチャンクだけ作り直す。
+final class Stroke {
+    let brush: Brush
+    let color: UIColor
+    let radius: Float
+    let nib: V3
+    let seed: Int
+    let node = SCNNode()
+
+    private(set) var points: [V3] = []
+    private(set) var views: [V3] = []
+    private(set) var finished = false
+
+    private let materials: [SCNMaterial]
+    private var chunkStarts: [Int] = []
+    private var chunkNodes: [SCNNode] = []
+    private static let chunkSize = 90
+
+    var lastPoint: V3? { points.last }
+
+    init(brush: Brush, color: UIColor, radius: Float, nib: V3, seed: Int = Int.random(in: 0..<1_000_000)) {
+        self.brush = brush
+        self.color = color
+        self.radius = radius
+        self.nib = nib
+        self.seed = seed
+        self.materials = BrushMaterials.make(brush, color)
+    }
+
+    /// 消しゴムで分割された一部から新しい線を作る
+    convenience init(fragmentOf s: Stroke, points: [V3], views: [V3]) {
+        self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, seed: s.seed)
+        self.points = points
+        self.views = views
+        finished = true
+        chunkStarts = [0]
+        while points.count - chunkStarts[chunkStarts.count - 1] > Stroke.chunkSize {
+            chunkStarts.append(chunkStarts[chunkStarts.count - 1] + Stroke.chunkSize - 1)
+        }
+        chunkNodes = chunkStarts.map { _ in makeChunkNode() }
+        rebuildAll()
+    }
+
+    func add(_ p: V3, view: V3) {
+        points.append(p)
+        views.append(safeNormalize(view, V3(0, 0, -1)))
+        if chunkStarts.isEmpty {
+            chunkStarts = [0]
+            chunkNodes = [makeChunkNode()]
+        } else if points.count - chunkStarts[chunkStarts.count - 1] > Stroke.chunkSize + 1 {
+            chunkStarts.append(points.count - 2)
+            chunkNodes.append(makeChunkNode())
+        }
+        rebuildChunk(chunkStarts.count - 1, frames: frames())
+    }
+
+    func finish() {
+        finished = true
+        rebuildAll()
+    }
+
+    // MARK: Build
+
+    private func makeChunkNode() -> SCNNode {
+        let c = SCNNode()
+        node.addChildNode(c)
+        return c
+    }
+
+    private func frames() -> Frames {
+        Frames(points: points, firstView: views.first)
+    }
+
+    private func rebuildAll() {
+        let f = frames()
+        for i in chunkStarts.indices { rebuildChunk(i, frames: f) }
+    }
+
+    private func rebuildChunk(_ ci: Int, frames f: Frames) {
+        let start = chunkStarts[ci]
+        let hasNext = ci + 1 < chunkStarts.count
+        let end = hasNext ? min(points.count, chunkStarts[ci + 1] + 2) : points.count
+        let ownEnd = hasNext ? chunkStarts[ci + 1] : points.count
+        let geos = build(f, range: start..<end, own: start..<ownEnd)
+
+        let holder = chunkNodes[ci]
+        let kids = holder.childNodes
+        if kids.count == geos.count {
+            for (k, g) in zip(kids, geos) {
+                k.geometry = g.0
+                k.renderingOrder = g.1
+            }
+        } else {
+            kids.forEach { $0.removeFromParentNode() }
+            for (g, order) in geos {
+                let k = SCNNode(geometry: g)
+                k.renderingOrder = order
+                holder.addChildNode(k)
+            }
+        }
+    }
+
+    private func build(_ f: Frames, range: Range<Int>, own: Range<Int>) -> [(SCNGeometry, Int)] {
+        let pts = points
+        let n = pts.count
+        let r = radius
+        let seed = self.seed
+        let finished = self.finished
+        let views = self.views
+        var out: [(SCNGeometry, Int)] = []
+
+        func emit(_ m: Mesh, _ mi: Int, _ order: Int = 0) {
+            if let g = m.geometry(materials[mi]) { out.append((g, order)) }
+        }
+
+        // 1点だけ（タップした瞬間）は球で表示
+        if n == 1 {
+            var m = Mesh()
+            let rr: Float
+            switch brush {
+            case .pencil: rr = max(r * 0.32, 0.0007)
+            case .calligraphyBrush, .calligraphyPen, .airbrush: rr = r * 0.6
+            case .neon: rr = r * 0.75
+            default: rr = r
+            }
+            m.addSphere(pts[0], rr)
+            emit(m, 0)
+            if brush == .neon {
+                var g = Mesh()
+                g.addSphere(pts[0], r * 2.4)
+                emit(g, 1, 10)
+            }
+            return out
+        }
+
+        func taper(_ i: Int, _ minF: Float, _ len: Float = 7) -> Float {
+            let a = Float(i + 1) / len
+            let b = finished ? Float(n - i) / len : 1
+            let t = min(1, min(a, b))
+            let e = t * t * (3 - 2 * t)
+            return minF + (1 - minF) * e
+        }
+        // 画面の方を向く横方向
+        func facing(_ i: Int) -> V3 {
+            let c = simd_cross(f.t[i], views[i])
+            let l = simd_length(c)
+            return l > 1e-4 ? c / l : f.n[i]
+        }
+
+        switch brush {
+        case .brush:
+            var m = Mesh()
+            m.addTube(pts, f, range, sides: 10, radius: { r * taper($0, 0.2) })
+            emit(m, 0)
+
+        case .calligraphyBrush:
+            let nibV = nib
+            var m = Mesh()
+            m.addRibbon(pts, f, range, cross: { _ in nibV }, halfWidth: { r * 1.9 * taper($0, 0.04, 10) })
+            emit(m, 0)
+
+        case .calligraphyPen:
+            let nibV = nib
+            var m = Mesh()
+            m.addRibbon(pts, f, range, cross: { _ in nibV }, halfWidth: { _ in r * 1.5 })
+            emit(m, 0)
+
+        case .airbrush:
+            var sp: [SCNVector3] = []
+            for i in own {
+                for j in 0..<9 {
+                    let h = i &* 9 &+ j
+                    let a = hash01(h, seed) * 2 * .pi
+                    let g = (hash01(h, seed &+ 1) + hash01(h, seed &+ 2) + hash01(h, seed &+ 3)) / 3
+                    let d = abs(g - 0.5) * 2 * r * 3.2
+                    let along = (hash01(h, seed &+ 4) - 0.5) * r * 1.4
+                    let dir = cos(a) * f.n[i] + sin(a) * f.b[i]
+                    sp.append((pts[i] + dir * d + f.t[i] * along).scn)
+                }
+            }
+            if !sp.isEmpty {
+                let el = SCNGeometryElement(indices: Array(0..<UInt32(sp.count)), primitiveType: .point)
+                el.pointSize = CGFloat(r * 0.45)
+                el.minimumPointScreenSpaceRadius = 1
+                el.maximumPointScreenSpaceRadius = 5
+                let g = SCNGeometry(sources: [SCNGeometrySource(vertices: sp)], elements: [el])
+                g.materials = [materials[0]]
+                out.append((g, 3))
+            }
+
+        case .oil:
+            var ms = [Mesh(), Mesh(), Mesh()]
+            let bristles = 8
+            for k in 0..<bristles {
+                let u = Float(k) / Float(bristles - 1) * 2 - 1
+                let depth = (hash01(k, seed &+ 7) - 0.5) * r * 0.8
+                let br = r * (0.28 + 0.14 * hash01(k, seed &+ 8))
+                let s0 = Int(hash01(k, seed &+ 9) * 4)
+                let e0 = finished ? Int(hash01(k, seed &+ 10) * 4) : 0
+                let lo = max(range.lowerBound, s0)
+                let hi = min(range.upperBound, n - e0)
+                if hi - lo < 2 { continue }
+                ms[k % 3].addTube(pts, f, lo..<hi, sides: 5, radius: { _ in br }, offset: { i in
+                    let c = facing(i)
+                    let w = taper(i, 0.45)
+                    let nn = simd_cross(f.t[i], c)
+                    return c * (u * r * 1.25 * w) + nn * depth
+                })
+            }
+            for (mi, m) in ms.enumerated() { emit(m, mi) }
+
+        case .crayon:
+            var m = Mesh()
+            m.addTube(pts, f, range, sides: 7, noise: 0.35, seed: seed, radius: { r * 0.95 * taper($0, 0.6, 4) })
+            emit(m, 0)
+
+        case .marker:
+            var m = Mesh()
+            m.addRibbon(pts, f, range, cross: facing, halfWidth: { _ in r * 1.6 })
+            emit(m, 0, 4)
+
+        case .pencil:
+            var m = Mesh()
+            let pr = max(r * 0.32, 0.0007)
+            m.addTube(pts, f, range, sides: 5, noise: 0.3, seed: seed, radius: { pr * taper($0, 0.5, 4) })
+            emit(m, 0)
+
+        case .watercolor:
+            var inner = Mesh(), outer = Mesh()
+            inner.addRibbon(pts, f, range, cross: facing, halfWidth: { i in
+                r * 1.7 * (0.75 + 0.5 * valueNoise(Float(i) * 0.12, seed)) * taper(i, 0.3, 10)
+            })
+            outer.addRibbon(pts, f, range, cross: facing, halfWidth: { i in
+                r * 2.6 * (0.7 + 0.6 * valueNoise(Float(i) * 0.08, seed &+ 5)) * taper(i, 0.3, 10)
+            })
+            emit(outer, 1, 5)
+            emit(inner, 0, 6)
+
+        case .neon:
+            var core = Mesh(), glow = Mesh()
+            core.addTube(pts, f, range, sides: 8, radius: { r * 0.75 * taper($0, 0.5, 4) })
+            glow.addTube(pts, f, range, sides: 8, radius: { r * 2.4 * taper($0, 0.5, 4) })
+            emit(core, 0)
+            emit(glow, 1, 10)
+
+        case .ribbon:
+            var m = Mesh()
+            m.addRibbon(pts, f, range, cross: { f.n[$0] }, halfWidth: { r * 2.2 * taper($0, 0.15, 8) })
+            emit(m, 0)
+
+        case .dots:
+            var m = Mesh()
+            for i in own where i % 4 == 0 {
+                m.addSphere(pts[i], r * 1.1)
+            }
+            emit(m, 0)
+        }
+        return out
     }
 }
