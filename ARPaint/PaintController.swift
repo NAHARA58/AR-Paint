@@ -91,10 +91,12 @@ private struct CameraRay {
 
     /// 空間の点を画面の点にする（カメラの後ろなら nil）
     func screen(_ q: V3) -> CGPoint? {
-        let c = projection * view * SIMD4<Float>(q, 1)
+        let vp: simd_float4x4 = projection * view
+        let c: SIMD4<Float> = vp * SIMD4<Float>(q.x, q.y, q.z, 1)
         guard c.w > 0 else { return nil }
-        return CGPoint(x: CGFloat((c.x / c.w + 1) * 0.5) * size.width,
-                       y: CGFloat((1 - c.y / c.w) * 0.5) * size.height)
+        let nx: Float = (c.x / c.w + 1) * 0.5
+        let ny: Float = (1 - c.y / c.w) * 0.5
+        return CGPoint(x: CGFloat(nx) * size.width, y: CGFloat(ny) * size.height)
     }
 
     func direction(at p: CGPoint) -> V3 {
