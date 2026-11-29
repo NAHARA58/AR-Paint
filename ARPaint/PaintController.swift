@@ -13,7 +13,13 @@ enum Tool: String, CaseIterable, Identifiable {
 final class PaintSceneView: ARSCNView {
     enum Phase { case began, moved, ended }
     var onTouch: ((Phase, [CGPoint]) -> Void)?
+    var onLayout: ((CGSize) -> Void)?
     private var activeTouch: UITouch?
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        onLayout?(bounds.size)
+    }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard activeTouch == nil, let t = touches.first else { return }
@@ -39,8 +45,41 @@ final class PaintSceneView: ARSCNView {
     }
 }
 
-final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSCNViewDelegate {
-    // MARK: 設定
+/// そのコマに表示されるカメラから、画面上の点の向きを求める
+private struct CameraRay {
+    let origin: V3
+    let right: V3
+    let up: V3
+    let inverseVP: simd_float4x4
+    let projection: simd_float4x4
+    let view: simd_float4x4
+    let size: CGSize
+
+    init?(frame: ARFrame, size: CGSize) {
+        guard size.width > 0, size.height > 0 else { return nil }
+        let proj = frame.camera.projectionMatrix(for: .portrait, viewportSize: size, zNear: 0.001, zFar: 1000)
+        let viewM = frame.camera.viewMatrix(for: .portrait)
+        let camToWorld = viewM.inverse
+        origin = V3(camToWorld.columns.3.x, camToWorld.columns.3.y, camToWorld.columns.3.z)
+        right = V3(camToWorld.columns.0.x, camToWorld.columns.0.y, camToWorld.columns.0.z)
+        up = V3(camToWorld.columns.1.x, camToWorld.columns.1.y, camToWorld.columns.1.z)
+        projection = proj
+        view = viewM
+        inverseVP = (proj * viewM).inverse
+        self.size = size
+    }
+
+    func direction(at p: CGPoint) -> V3 {
+        let nx = 2 * Float(p.x / size.width) - 1
+        let ny = 1 - 2 * Float(p.y / size.height)
+        let v = inverseVP * SIMD4<Float>(nx, ny, 0.5, 1)
+        let world = V3(v.x, v.y, v.z) / v.w
+        return safeNormalize(world - origin, V3(0, 0, -1))
+    }
+}
+
+final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
+    // MARK: 設定（メインスレッド）
     @Published var tool: Tool = .pen
     @Published var brush: Brush = .brush
     @Published var color: Color = Color(red: 1.0, green: 0.3, blue: 0.55)
@@ -59,6 +98,31 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
 
     let sceneView = PaintSceneView(frame: .zero)
     private let eraserRing = UIView()
+    private let haptic = UIImpactFeedbackGenerator(style: .light)
+
+    // MARK: メイン → 描画スレッドへの受け渡し
+
+    private struct PenSettings {
+        let brush: Brush
+        let color: UIColor
+        let radius: Float
+        let distance: Float
+    }
+
+    private enum Command {
+        case beginPen(CGPoint, PenSettings)
+        case beginErase(CGPoint, Float)
+        case move([CGPoint])
+        case end
+        case undo
+        case clear
+    }
+
+    private let lock = NSLock()
+    private var pending: [Command] = []
+    private var viewportSize: CGSize = .zero
+
+    // MARK: 描画スレッドだけが触る状態
 
     private enum Action {
         case add(Stroke)
@@ -68,22 +132,26 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
     private var strokes: [Stroke] = []
     private var undoStack: [Action] = []
     private var current: Stroke?
-    private var touchLocation: CGPoint?
+    private var penSettings: PenSettings?
     private var erasing = false
+    private var eraseRadius: Float = 30
     private var eraseRemoved: [Stroke] = []
     private var eraseAdded: [Stroke] = []
-    private let haptic = UIImpactFeedbackGenerator(style: .light)
+    private var heldLocation: CGPoint?
 
     override init() {
         super.init()
         sceneView.scene = SCNScene()
         sceneView.delegate = self
-        sceneView.session.delegate = self
         sceneView.autoenablesDefaultLighting = true
         sceneView.automaticallyUpdatesLighting = true
         sceneView.antialiasingMode = .multisampling2X
         sceneView.preferredFramesPerSecond = 60
         sceneView.onTouch = { [weak self] phase, pts in self?.handleTouch(phase, pts) }
+        sceneView.onLayout = { [weak self] size in
+            guard let self else { return }
+            self.lock.lock(); self.viewportSize = size; self.lock.unlock()
+        }
 
         eraserRing.isUserInteractionEnabled = false
         eraserRing.isHidden = true
@@ -115,13 +183,176 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
     }
 
     func resetWorld() {
-        clear()
+        enqueue(.clear)
         sceneView.session.run(makeConfig(), options: [.resetTracking, .removeExistingAnchors])
     }
 
-    // MARK: 操作
+    // MARK: 操作（メインスレッド）
 
-    func undo() {
+    func undo() { enqueue(.undo) }
+    func clear() { enqueue(.clear) }
+
+    func saveSnapshot() {
+        let image = sceneView.snapshot()
+        UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        showToast("写真に保存しました")
+    }
+
+    private func showToast(_ text: String) {
+        toast = text
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+            if self?.toast == text { self?.toast = nil }
+        }
+    }
+
+    private func enqueue(_ c: Command) {
+        lock.lock()
+        pending.append(c)
+        lock.unlock()
+    }
+
+    private func handleTouch(_ phase: PaintSceneView.Phase, _ pts: [CGPoint]) {
+        guard let last = pts.last else { return }
+        switch phase {
+        case .began:
+            if tool == .pen {
+                let s = PenSettings(brush: brush, color: UIColor(color),
+                                    radius: Float(radius), distance: Float(distance))
+                enqueue(.beginPen(last, s))
+                haptic.impactOccurred()
+            } else {
+                moveRing(to: last)
+                eraserRing.isHidden = false
+                enqueue(.beginErase(last, Float(eraserSize)))
+            }
+        case .moved:
+            if !eraserRing.isHidden { moveRing(to: last) }
+            enqueue(.move(pts))
+        case .ended:
+            eraserRing.isHidden = true
+            enqueue(.end)
+        }
+    }
+
+    private func moveRing(to p: CGPoint) {
+        let s = CGFloat(eraserSize)
+        eraserRing.frame = CGRect(x: p.x - s, y: p.y - s, width: s * 2, height: s * 2)
+        eraserRing.layer.cornerRadius = s
+    }
+
+    // MARK: 描画スレッド（毎コマ、描画の直前に呼ばれる）
+
+    func renderer(_ renderer: SCNSceneRenderer, updateAtTime time: TimeInterval) {
+        lock.lock()
+        let cmds = pending
+        pending.removeAll()
+        let size = viewportSize
+        lock.unlock()
+
+        let ray = sceneView.session.currentFrame.flatMap { CameraRay(frame: $0, size: size) }
+        var changed = false
+
+        for c in cmds {
+            switch c {
+            case .beginPen(let p, let s):
+                endStroke()
+                finishErase()
+                heldLocation = p
+                penSettings = s
+                if let ray { beginStroke(s, ray: ray) }
+                addPoint(at: p, ray: ray)
+            case .beginErase(let p, let size):
+                endStroke()
+                finishErase()
+                heldLocation = p
+                erasing = true
+                eraseRadius = size
+                eraseRemoved = []
+                eraseAdded = []
+                if erase(at: p, ray: ray) { changed = true }
+            case .move(let pts):
+                heldLocation = pts.last ?? heldLocation
+                if current != nil {
+                    pts.forEach { addPoint(at: $0, ray: ray) }
+                } else if erasing {
+                    for p in pts where erase(at: p, ray: ray) { changed = true }
+                }
+            case .end:
+                heldLocation = nil
+                if current != nil { endStroke(); changed = true }
+                if erasing { finishErase(); changed = true }
+            case .undo:
+                undoLast()
+                changed = true
+            case .clear:
+                current?.node.removeFromParentNode()
+                current = nil
+                strokes.forEach { $0.node.removeFromParentNode() }
+                strokes.removeAll()
+                undoStack.removeAll()
+                changed = true
+            }
+        }
+
+        // 指を止めたままスマホを動かしても描ける／消せる
+        if let loc = heldLocation {
+            if current == nil, let s = penSettings, !erasing, let ray {
+                // 最初のコマでカメラが取れなかった場合
+                beginStroke(s, ray: ray)
+            }
+            if current != nil {
+                addPoint(at: loc, ray: ray)
+            } else if erasing, erase(at: loc, ray: ray) {
+                changed = true
+            }
+        }
+        current?.flush()
+
+        if changed { publishFlags() }
+    }
+
+    private func publishFlags() {
+        let undo = !undoStack.isEmpty
+        let has = !strokes.isEmpty
+        DispatchQueue.main.async {
+            if self.canUndo != undo { self.canUndo = undo }
+            if self.hasStrokes != has { self.hasStrokes = has }
+        }
+    }
+
+    private func beginStroke(_ s: PenSettings, ray: CameraRay) {
+        // カリグラフィのペン先は画面に対して45°
+        let c = cos(Float.pi / 4), sn = sin(Float.pi / 4)
+        let nib = safeNormalize(ray.right * c + ray.up * sn, V3(1, 0, 0))
+        let stroke = Stroke(brush: s.brush, color: s.color, radius: s.radius, nib: nib)
+        sceneView.scene.rootNode.addChildNode(stroke.node)
+        current = stroke
+    }
+
+    private func endStroke() {
+        penSettings = nil
+        guard let stroke = current else { return }
+        current = nil
+        if stroke.points.isEmpty {
+            stroke.node.removeFromParentNode()
+            return
+        }
+        stroke.finish()
+        strokes.append(stroke)
+        undoStack.append(.add(stroke))
+    }
+
+    private func addPoint(at screen: CGPoint, ray: CameraRay?) {
+        guard let stroke = current, let ray, let s = penSettings else { return }
+        let dir = ray.direction(at: screen)
+        let p = ray.origin + dir * s.distance
+        let minSpacing = max(0.0015, stroke.radius * 0.6)
+        if let lastP = stroke.lastPoint, simd_distance(lastP, p) < minSpacing { return }
+        stroke.add(p, view: dir)
+    }
+
+    private func undoLast() {
         guard let action = undoStack.popLast() else { return }
         switch action {
         case .add(let s):
@@ -137,122 +368,17 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
                 strokes.append(s)
             }
         }
-        updateFlags()
     }
 
-    func clear() {
-        strokes.forEach { $0.node.removeFromParentNode() }
-        strokes.removeAll()
-        undoStack.removeAll()
-        updateFlags()
-    }
+    // MARK: 消しゴム（描画スレッド）
 
-    func saveSnapshot() {
-        let image = sceneView.snapshot()
-        UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        showToast("写真に保存しました")
-    }
-
-    private func updateFlags() {
-        canUndo = !undoStack.isEmpty
-        hasStrokes = !strokes.isEmpty
-    }
-
-    private func showToast(_ text: String) {
-        toast = text
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
-            if self?.toast == text { self?.toast = nil }
-        }
-    }
-
-    // MARK: タッチ
-
-    private func handleTouch(_ phase: PaintSceneView.Phase, _ pts: [CGPoint]) {
-        guard let last = pts.last else { return }
-        switch phase {
-        case .began:
-            touchLocation = last
-            if tool == .pen {
-                beginStroke()
-                addPoint(at: last)
-                current?.flush()
-            } else {
-                erasing = true
-                eraseRemoved = []
-                eraseAdded = []
-                moveRing(to: last)
-                eraserRing.isHidden = false
-                erase(at: last)
-            }
-        case .moved:
-            touchLocation = last
-            if current != nil {
-                pts.forEach { addPoint(at: $0) }
-                current?.flush()
-            } else if erasing {
-                moveRing(to: last)
-                pts.forEach { erase(at: $0) }
-            }
-        case .ended:
-            touchLocation = nil
-            endStroke()
-            finishErase()
-        }
-    }
-
-    private func beginStroke() {
-        guard let pov = sceneView.pointOfView else { return }
-        // カリグラフィのペン先は画面に対して45°
-        let c = cos(Float.pi / 4), s = sin(Float.pi / 4)
-        let nib = safeNormalize(pov.simdWorldRight * c + pov.simdWorldUp * s, V3(1, 0, 0))
-        let stroke = Stroke(brush: brush, color: UIColor(color), radius: Float(radius), nib: nib)
-        sceneView.scene.rootNode.addChildNode(stroke.node)
-        current = stroke
-        haptic.impactOccurred()
-    }
-
-    private func endStroke() {
-        guard let stroke = current else { return }
-        current = nil
-        if stroke.points.isEmpty {
-            stroke.node.removeFromParentNode()
-            return
-        }
-        stroke.finish()
-        strokes.append(stroke)
-        undoStack.append(.add(stroke))
-        updateFlags()
-    }
-
-    private func addPoint(at screen: CGPoint) {
-        guard let stroke = current else { return }
-        let x = Float(screen.x), y = Float(screen.y)
-        let near = v3(sceneView.unprojectPoint(SCNVector3(x, y, 0)))
-        let far = v3(sceneView.unprojectPoint(SCNVector3(x, y, 1)))
-        let dir = safeNormalize(far - near, V3(0, 0, -1))
-        let p = near + dir * Float(distance)
-        let minSpacing = max(0.0015, stroke.radius * 0.6)
-        if let lastP = stroke.lastPoint, simd_distance(lastP, p) < minSpacing { return }
-        stroke.add(p, view: dir)
-    }
-
-    // MARK: 消しゴム
-
-    private func moveRing(to p: CGPoint) {
-        let s = CGFloat(eraserSize)
-        eraserRing.frame = CGRect(x: p.x - s, y: p.y - s, width: s * 2, height: s * 2)
-        eraserRing.layer.cornerRadius = s
-    }
-
-    private func erase(at screen: CGPoint) {
-        guard let frame = sceneView.session.currentFrame, !strokes.isEmpty else { return }
-        let size = sceneView.bounds.size
-        let vp = frame.camera.projectionMatrix(for: .portrait, viewportSize: size, zNear: 0.001, zFar: 1000)
-            * frame.camera.viewMatrix(for: .portrait)
-        let w = Float(size.width), h = Float(size.height)
+    /// 何か消えたら true
+    private func erase(at screen: CGPoint, ray: CameraRay?) -> Bool {
+        guard let ray, !strokes.isEmpty else { return false }
+        let vp = ray.projection * ray.view
+        let w = Float(ray.size.width), h = Float(ray.size.height)
         let sx = Float(screen.x), sy = Float(screen.y)
-        let r2 = Float(eraserSize * eraserSize)
+        let r2 = eraseRadius * eraseRadius
 
         var result: [Stroke] = []
         var changed = false
@@ -287,7 +413,7 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
 
             // 残った部分を新しい線に分ける
             var segP: [V3] = [], segV: [V3] = []
-            func flush() {
+            func flushSegment() {
                 if segP.count >= 2 {
                     let ns = Stroke(fragmentOf: s, points: segP, views: segV)
                     sceneView.scene.rootNode.addChildNode(ns.node)
@@ -300,42 +426,27 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
                 if keep[i] {
                     segP.append(pts[i]); segV.append(s.views[i])
                 } else {
-                    flush()
+                    flushSegment()
                 }
             }
-            flush()
+            flushSegment()
         }
 
-        if changed {
-            strokes = result
-            updateFlags()
-        }
+        if changed { strokes = result }
+        return changed
     }
 
     private func finishErase() {
         guard erasing else { return }
         erasing = false
-        eraserRing.isHidden = true
         if !eraseRemoved.isEmpty || !eraseAdded.isEmpty {
             undoStack.append(.erase(removed: eraseRemoved, added: eraseAdded))
-            updateFlags()
         }
         eraseRemoved = []
         eraseAdded = []
     }
 
-    // MARK: ARSessionDelegate
-
-    func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        // 指を止めたままスマホを動かしても描ける／消せる
-        guard let loc = touchLocation else { return }
-        if let stroke = current {
-            addPoint(at: loc)
-            stroke.flush()
-        } else if erasing {
-            erase(at: loc)
-        }
-    }
+    // MARK: ARSessionObserver
 
     func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
         let message: String?
@@ -357,10 +468,7 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
-        DispatchQueue.main.async {
-            self.touchLocation = nil
-            self.endStroke()
-            self.finishErase()
-        }
+        DispatchQueue.main.async { self.eraserRing.isHidden = true }
+        enqueue(.end)
     }
 }
