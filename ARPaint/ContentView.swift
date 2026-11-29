@@ -152,22 +152,22 @@ struct ContentView: View {
 
     private var bottomPanel: some View {
         VStack(spacing: 14) {
-            HStack(spacing: 10) {
-                HStack(spacing: 4) {
-                    modeButton("pencil", selected: !paint.editMode, label: "ペイントモード") { paint.editMode = false }
-                    modeButton("hand.point.up.left.fill", selected: paint.editMode, label: "調整モード") { paint.editMode = true }
-                }
-
-                if paint.editMode {
-                    Text("調整モード")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Picker("ツール", selection: $paint.tool) {
-                        ForEach(Tool.allCases) { Text($0.rawValue).tag($0) }
+            ZStack {
+                // ペン・消しゴム・手（調整）を中央にそろえて表示
+                HStack(spacing: 8) {
+                    modeButton("pencil", selected: !paint.editMode && paint.tool == .pen, label: "ペン") {
+                        paint.editMode = false
+                        paint.tool = .pen
                     }
-                    .pickerStyle(.segmented)
+                    modeButton("eraser", selected: !paint.editMode && paint.tool == .eraser, label: "消しゴム") {
+                        paint.editMode = false
+                        paint.tool = .eraser
+                    }
+                    modeButton("hand.point.up.left.fill", selected: paint.editMode, label: "調整モード") {
+                        paint.editMode = true
+                    }
                 }
+                .frame(maxWidth: .infinity)
 
                 if !paint.editMode {
                     Button {
@@ -178,6 +178,7 @@ struct ContentView: View {
                             .frame(width: 36, height: 32)
                     }
                     .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
 
@@ -187,10 +188,7 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else if paint.tool == .pen {
-                Picker("描き方", selection: $paint.drawMode) {
-                    ForEach(DrawMode.allCases) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
+                drawModePicker
 
                 if paint.drawMode == .curve {
                     curveControls
@@ -207,6 +205,32 @@ struct ContentView: View {
         }
         .padding(16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    /// 描き方（フリー・直線・曲線）をアイコンで切り替える
+    private var drawModePicker: some View {
+        HStack(spacing: 4) {
+            ForEach(DrawMode.allCases) { mode in
+                let selected = paint.drawMode == mode
+                Button {
+                    paint.drawMode = mode
+                } label: {
+                    DrawModeIcon(mode: mode)
+                        .foregroundStyle(selected ? Color.black : Color.white)
+                        .frame(width: 30, height: 22)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                        .background(selected ? Color.white.opacity(0.9) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mode.rawValue)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
     }
 
     private var curveControls: some View {
@@ -404,6 +428,41 @@ struct BrushPicker: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// 描き方アイコン：フリー＝波線、直線＝斜めの線、曲線＝アーチ
+struct DrawModeIcon: View {
+    let mode: DrawMode
+
+    var body: some View {
+        IconShape(mode: mode)
+            .stroke(style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
+    }
+
+    private struct IconShape: Shape {
+        let mode: DrawMode
+
+        func path(in r: CGRect) -> Path {
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                CGPoint(x: r.minX + x * r.width, y: r.minY + y * r.height)
+            }
+            var path = Path()
+            switch mode {
+            case .free:
+                path.move(to: p(0.04, 0.65))
+                path.addCurve(to: p(0.38, 0.35), control1: p(0.12, 0.05), control2: p(0.28, 0.05))
+                path.addCurve(to: p(0.66, 0.6), control1: p(0.46, 0.6), control2: p(0.54, 0.95))
+                path.addCurve(to: p(0.96, 0.3), control1: p(0.78, 0.25), control2: p(0.88, 0.1))
+            case .line:
+                path.move(to: p(0.14, 0.1))
+                path.addLine(to: p(0.86, 0.9))
+            case .curve:
+                path.move(to: p(0.08, 0.88))
+                path.addQuadCurve(to: p(0.92, 0.88), control: p(0.5, -0.5))
+            }
+            return path
+        }
     }
 }
 
