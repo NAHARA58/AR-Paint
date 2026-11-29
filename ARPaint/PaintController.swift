@@ -9,6 +9,13 @@ enum Tool: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum DrawMode: String, CaseIterable, Identifiable {
+    case free = "フリー"
+    case line = "直線"
+    case curve = "曲線"
+    var id: String { rawValue }
+}
+
 /// タッチを遅延なく直接受け取る ARSCNView
 final class PaintSceneView: ARSCNView {
     enum Phase { case began, moved, ended }
@@ -80,7 +87,10 @@ private struct CameraRay {
 
 final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     // MARK: 設定（メインスレッド）
-    @Published var tool: Tool = .pen
+    @Published var tool: Tool = .pen { didSet { if tool != oldValue { enqueue(.cancelShape) } } }
+    @Published var drawMode: DrawMode = .free { didSet { if drawMode != oldValue { enqueue(.cancelShape) } } }
+    /// 曲線の曲がり具合（度）
+    @Published var bend: Double = 30 { didSet { enqueue(.setBend(Float(bend))) } }
     @Published var brush: Brush = .brush
     @Published var color: Color = Color(red: 1.0, green: 0.3, blue: 0.55)
     /// 線の太さ（半径・メートル）
@@ -92,6 +102,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
 
     // MARK: 状態
     @Published private(set) var canUndo = false
+    @Published private(set) var canRedo = false
+    /// 直線・曲線の進み具合：0=始点待ち 1=終点待ち 2=曲線を調整中
+    @Published private(set) var shapeStage = 0
     @Published private(set) var hasStrokes = false
     @Published private(set) var trackingMessage: String?
     @Published var toast: String?
@@ -120,7 +133,12 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         case move([CGPoint])
         case end
         case undo
+        case redo
         case clear
+        case shapeTap(CGPoint, PenSettings, DrawMode, Float)
+        case setBend(Float)
+        case confirmShape
+        case cancelShape
     }
 
     private let lock = NSLock()
@@ -136,6 +154,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
 
     private var strokes: [Stroke] = []
     private var undoStack: [Action] = []
+    private var redoStack: [Action] = []
+    private var shape: ShapeState?
+    private var bendDegrees: Float = 30
     private var current: Stroke?
     private var penSettings: PenSettings?
     private var erasing = false
@@ -237,6 +258,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     // MARK: 操作（メインスレッド）
 
     func undo() { enqueue(.undo) }
+    func redo() { enqueue(.redo) }
+    func confirmCurve() { enqueue(.confirmShape) }
+    func cancelShape() { enqueue(.cancelShape) }
     func clear() { enqueue(.clear) }
 
     func saveSnapshot() {
@@ -266,7 +290,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             if tool == .pen {
                 let s = PenSettings(brush: brush, color: UIColor(color),
                                     radius: Float(radius), distance: Float(distance))
-                enqueue(.beginPen(last, s))
+                if drawMode == .free {
+                    enqueue(.beginPen(last, s))
+                } else {
+                    enqueue(.shapeTap(last, s, drawMode, Float(bend)))
+                }
                 haptic.impactOccurred()
             } else {
                 moveRing(to: last)
@@ -274,6 +302,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
                 enqueue(.beginErase(last, Float(eraserSize)))
             }
         case .moved:
+            if tool == .pen && drawMode != .free { return }
             if !eraserRing.isHidden { moveRing(to: last) }
             enqueue(.move(pts))
         case .ended:
@@ -330,15 +359,32 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
                 if current != nil { endStroke(); changed = true }
                 if erasing { finishErase(); changed = true }
             case .undo:
+                cancelShapeState()
                 undoLast()
                 changed = true
+            case .redo:
+                cancelShapeState()
+                redoLast()
+                changed = true
             case .clear:
+                cancelShapeState()
                 current?.node.removeFromParentNode()
                 current = nil
                 strokes.forEach { $0.node.removeFromParentNode() }
                 strokes.removeAll()
                 undoStack.removeAll()
+                redoStack.removeAll()
                 changed = true
+            case .shapeTap(let p, let s, let mode, let b):
+                bendDegrees = b
+                if shapeTap(at: p, settings: s, mode: mode, ray: ray) { changed = true }
+            case .setBend(let b):
+                bendDegrees = b
+                updateShapePreview()
+            case .confirmShape:
+                if commitCurve() { changed = true }
+            case .cancelShape:
+                cancelShapeState()
             }
         }
 
@@ -361,18 +407,18 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
 
     private func publishFlags() {
         let undo = !undoStack.isEmpty
+        let redo = !redoStack.isEmpty
         let has = !strokes.isEmpty
         DispatchQueue.main.async {
             if self.canUndo != undo { self.canUndo = undo }
+            if self.canRedo != redo { self.canRedo = redo }
             if self.hasStrokes != has { self.hasStrokes = has }
         }
     }
 
     private func beginStroke(_ s: PenSettings, ray: CameraRay) {
         // カリグラフィのペン先は画面に対して45°
-        let c = cos(Float.pi / 4), sn = sin(Float.pi / 4)
-        let nib = safeNormalize(ray.right * c + ray.up * sn, V3(1, 0, 0))
-        let stroke = Stroke(brush: s.brush, color: s.color, radius: s.radius, nib: nib)
+        let stroke = Stroke(brush: s.brush, color: s.color, radius: s.radius, nib: nibVector(ray))
         sceneView.scene.rootNode.addChildNode(stroke.node)
         current = stroke
     }
@@ -386,8 +432,18 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             return
         }
         stroke.finish()
+        recordAdd(stroke)
+    }
+
+    private func recordAdd(_ stroke: Stroke) {
         strokes.append(stroke)
         undoStack.append(.add(stroke))
+        redoStack.removeAll()
+    }
+
+    private func nibVector(_ ray: CameraRay) -> V3 {
+        let c = cos(Float.pi / 4), sn = sin(Float.pi / 4)
+        return safeNormalize(ray.right * c + ray.up * sn, V3(1, 0, 0))
     }
 
     private func addPoint(at screen: CGPoint, ray: CameraRay?) {
@@ -399,8 +455,146 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         stroke.add(p, view: dir)
     }
 
+    private func redoLast() {
+        guard let action = redoStack.popLast() else { return }
+        switch action {
+        case .add(let s):
+            sceneView.scene.rootNode.addChildNode(s.node)
+            strokes.append(s)
+        case .erase(let removed, let added):
+            for s in removed {
+                s.node.removeFromParentNode()
+                strokes.removeAll { $0 === s }
+            }
+            for s in added {
+                sceneView.scene.rootNode.addChildNode(s.node)
+                strokes.append(s)
+            }
+        }
+        undoStack.append(action)
+    }
+
+    // MARK: 直線・曲線（描画スレッド）
+
+    private struct ShapeState {
+        let mode: DrawMode
+        let settings: PenSettings
+        let start: V3
+        let nib: V3
+        let marker: SCNNode
+        var end: V3?
+        var origin: V3
+        var preview: Stroke?
+    }
+
+    private func makeMarker(at p: V3, _ s: PenSettings) -> SCNNode {
+        let sphere = SCNSphere(radius: CGFloat(max(s.radius * 1.3, 0.004)))
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = s.color
+        sphere.materials = [m]
+        let n = SCNNode(geometry: sphere)
+        n.simdPosition = p
+        sceneView.scene.rootNode.addChildNode(n)
+        return n
+    }
+
+    /// タップ処理。線が確定したら true
+    private func shapeTap(at screen: CGPoint, settings s: PenSettings, mode: DrawMode, ray: CameraRay?) -> Bool {
+        guard let ray else { return false }
+        let p = ray.origin + ray.direction(at: screen) * s.distance
+        var committed = false
+
+        // 曲線を調整中にタップしたら、その曲線を確定して新しい始点にする
+        if shape?.end != nil {
+            committed = commitCurve()
+        }
+
+        if let sh = shape, sh.end == nil, sh.mode == mode {
+            if mode == .line {
+                let st = makeShapeStroke(sh, end: p, bend: 0, origin: ray.origin)
+                sh.marker.removeFromParentNode()
+                shape = nil
+                sceneView.scene.rootNode.addChildNode(st.node)
+                recordAdd(st)
+                committed = true
+            } else {
+                shape?.end = p
+                shape?.origin = ray.origin
+                updateShapePreview()
+            }
+        } else {
+            cancelShapeState()
+            shape = ShapeState(mode: mode, settings: s, start: p, nib: nibVector(ray),
+                               marker: makeMarker(at: p, s), end: nil, origin: ray.origin, preview: nil)
+        }
+        publishShapeStage()
+        return committed
+    }
+
+    private func updateShapePreview() {
+        guard let sh = shape, let end = sh.end else { return }
+        sh.preview?.node.removeFromParentNode()
+        let st = makeShapeStroke(sh, end: end, bend: bendDegrees, origin: sh.origin)
+        sceneView.scene.rootNode.addChildNode(st.node)
+        shape?.preview = st
+    }
+
+    /// 調整中の曲線を確定。確定したら true
+    private func commitCurve() -> Bool {
+        guard let sh = shape, sh.end != nil, let st = sh.preview else { return false }
+        sh.marker.removeFromParentNode()
+        shape = nil
+        recordAdd(st)
+        publishShapeStage()
+        return true
+    }
+
+    private func cancelShapeState() {
+        guard let sh = shape else { return }
+        sh.marker.removeFromParentNode()
+        sh.preview?.node.removeFromParentNode()
+        shape = nil
+        publishShapeStage()
+    }
+
+    private func publishShapeStage() {
+        let stage = shape == nil ? 0 : (shape?.end == nil ? 1 : 2)
+        DispatchQueue.main.async {
+            if self.shapeStage != stage { self.shapeStage = stage }
+        }
+    }
+
+    /// 始点→終点の線を作る。bend は端での曲がり角（度）、0で直線
+    private func makeShapeStroke(_ sh: ShapeState, end b: V3, bend: Float, origin: V3) -> Stroke {
+        let s = sh.settings
+        let a = sh.start
+        let chord = b - a
+        let len = simd_length(chord)
+        let mid = (a + b) * 0.5
+        let viewDir = safeNormalize(mid - origin, V3(0, 0, -1))
+        let perp = safeNormalize(simd_cross(viewDir, chord), V3(0, 1, 0))
+        let h = len * 0.5 * tan(max(-80, min(80, bend)) * .pi / 180)
+        let c = mid + perp * h
+
+        let spacing = max(0.0015, s.radius * 0.6)
+        let approx = len + abs(h) * 1.2
+        let count = min(4000, max(2, Int(ceil(approx / spacing)) + 1))
+
+        let st = Stroke(brush: s.brush, color: s.color, radius: s.radius, nib: sh.nib)
+        for i in 0..<count {
+            let t = Float(i) / Float(count - 1)
+            let u = 1 - t
+            let p = a * (u * u) + c * (2 * u * t) + b * (t * t)
+            st.add(p, view: safeNormalize(p - origin, viewDir))
+        }
+        st.finish()
+        return st
+    }
+
     private func undoLast() {
         guard let action = undoStack.popLast() else { return }
+        redoStack.append(action)
         switch action {
         case .add(let s):
             s.node.removeFromParentNode()
@@ -488,6 +682,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         erasing = false
         if !eraseRemoved.isEmpty || !eraseAdded.isEmpty {
             undoStack.append(.erase(removed: eraseRemoved, added: eraseAdded))
+            redoStack.removeAll()
         }
         eraseRemoved = []
         eraseAdded = []

@@ -36,6 +36,8 @@ struct ContentView: View {
                     EmptyView()
                 } else if let msg = paint.trackingMessage {
                     pill(msg, icon: "viewfinder")
+                } else if paint.tool == .pen && paint.drawMode != .free {
+                    pill(shapeHint, icon: "hand.tap")
                 } else if !paint.hasStrokes {
                     pill("画面をなぞって空間に描こう", icon: "hand.draw")
                 }
@@ -51,6 +53,8 @@ struct ContentView: View {
             .animation(.easeOut(duration: 0.2), value: paint.toast)
             .animation(.easeOut(duration: 0.2), value: panelOpen)
             .animation(.easeOut(duration: 0.2), value: paint.tool)
+            .animation(.easeOut(duration: 0.2), value: paint.drawMode)
+            .animation(.easeOut(duration: 0.2), value: paint.shapeStage)
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
@@ -67,11 +71,20 @@ struct ContentView: View {
         }
     }
 
+    private var shapeHint: String {
+        switch paint.shapeStage {
+        case 0: return "始点をタップ"
+        case 1: return "終点をタップ"
+        default: return "曲がりを調整して「確定」"
+        }
+    }
+
     // MARK: 上部ボタン
 
     private var topBar: some View {
         HStack(spacing: 10) {
             circleButton("arrow.uturn.backward", disabled: !paint.canUndo) { paint.undo() }
+            circleButton("arrow.uturn.forward", disabled: !paint.canRedo) { paint.redo() }
             circleButton("trash", disabled: !paint.hasStrokes) { confirmClear = true }
             Spacer()
             if paint.isRecording {
@@ -125,6 +138,17 @@ struct ContentView: View {
                 .foregroundStyle(.white)
             }
 
+            if paint.tool == .pen {
+                Picker("描き方", selection: $paint.drawMode) {
+                    ForEach(DrawMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+
+                if paint.drawMode == .curve {
+                    curveControls
+                }
+            }
+
             if panelOpen {
                 if paint.tool == .pen {
                     penControls
@@ -135,6 +159,40 @@ struct ContentView: View {
         }
         .padding(16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    private var curveControls: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 12) {
+                Text("\(Int(paint.bend))°")
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .frame(width: 44)
+                Slider(value: $paint.bend, in: -80...80, step: 1)
+                Text("曲がり")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 40)
+            }
+            if paint.shapeStage == 2 {
+                HStack(spacing: 12) {
+                    Button {
+                        paint.cancelShape()
+                    } label: {
+                        Text("やめる").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(.white)
+
+                    Button {
+                        paint.confirmCurve()
+                    } label: {
+                        Text("確定").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        }
     }
 
     private var penControls: some View {
