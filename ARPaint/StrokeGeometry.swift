@@ -183,7 +183,7 @@ enum BrushMaterials {
         switch brush {
         case .brush: return [pbr(c, 0.35, 0.05)]
         case .calligraphyBrush: return [pbr(c, 0.5, 0)]
-        case .airbrush: return [flat(c, 0.65, depthWrite: false)]
+        case .airbrush: return [flat(c, 0.8, depthWrite: false)]
         case .marker: return [flat(c, 0.85, depthWrite: false)]
         case .pencil: return [pbr(c.blended(with: UIColor(white: 0.25, alpha: 1), amount: 0.35), 0.6, 0.45)]
         case .watercolor: return [flat(c, 0.3, depthWrite: false), flat(c, 0.13, depthWrite: false)]
@@ -384,9 +384,14 @@ final class Stroke {
 
         case .airbrush:
             var sp: [SCNVector3] = []
+            // 太さに比例して広がる面積（≈r²）に合わせて点の数を増やし、
+            // 太くしても密度（色の濃さ）が落ちないようにする
+            let k = r / 0.005
+            let perPoint = min(220, max(8, Int((10 * k * k).rounded())))
+            sp.reserveCapacity(own.count * perPoint)
             for i in own {
-                for j in 0..<9 {
-                    let h = i &* 9 &+ j
+                for j in 0..<perPoint {
+                    let h = i &* 256 &+ j
                     let a = hash01(h, seed) * 2 * .pi
                     let g = (hash01(h, seed &+ 1) + hash01(h, seed &+ 2) + hash01(h, seed &+ 3)) / 3
                     let d = abs(g - 0.5) * 2 * r * 3.2
@@ -399,7 +404,7 @@ final class Stroke {
                 let el = SCNGeometryElement(indices: Array(0..<UInt32(sp.count)), primitiveType: .point)
                 el.pointSize = CGFloat(r * 0.45)
                 el.minimumPointScreenSpaceRadius = 1
-                el.maximumPointScreenSpaceRadius = 5
+                el.maximumPointScreenSpaceRadius = 8
                 let g = SCNGeometry(sources: [SCNGeometrySource(vertices: sp)], elements: [el])
                 g.materials = [materials[0]]
                 out.append((g, 3))
