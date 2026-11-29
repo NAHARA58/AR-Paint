@@ -160,8 +160,14 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 44)
                 Slider(value: $paint.distance, in: 0.1...1.5)
-                DepthArrowIcon()
-                    .frame(width: 34, height: 30)
+                VStack(spacing: 2) {
+                    DepthArrowIcon()
+                        .frame(width: 34, height: 26)
+                    Text("奥行")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                .frame(width: 34)
             }
         }
     }
