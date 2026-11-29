@@ -153,17 +153,10 @@ struct ContentView: View {
     private var bottomPanel: some View {
         VStack(spacing: 14) {
             HStack(spacing: 10) {
-                Button {
-                    paint.editMode.toggle()
-                } label: {
-                    Image(systemName: paint.editMode ? "hand.point.up.left.fill" : "pencil")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(paint.editMode ? Color.black : Color.white)
-                        .frame(width: 40, height: 32)
-                        .background(paint.editMode ? Color.white.opacity(0.9) : Color.white.opacity(0.12),
-                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                HStack(spacing: 4) {
+                    modeButton("pencil", selected: !paint.editMode, label: "ペイントモード") { paint.editMode = false }
+                    modeButton("hand.point.up.left.fill", selected: paint.editMode, label: "調整モード") { paint.editMode = true }
                 }
-                .accessibilityLabel(paint.editMode ? "ペイントモードに戻る" : "調整モードにする")
 
                 if paint.editMode {
                     Text("調整モード")
@@ -176,14 +169,16 @@ struct ContentView: View {
                     .pickerStyle(.segmented)
                 }
 
-                Button {
-                    panelOpen.toggle()
-                } label: {
-                    Image(systemName: panelOpen ? "chevron.down" : "slider.horizontal.3")
-                        .font(.system(size: 16, weight: .semibold))
-                        .frame(width: 36, height: 32)
+                if !paint.editMode {
+                    Button {
+                        panelOpen.toggle()
+                    } label: {
+                        Image(systemName: panelOpen ? "chevron.down" : "slider.horizontal.3")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 36, height: 32)
+                    }
+                    .foregroundStyle(.white)
                 }
-                .foregroundStyle(.white)
             }
 
             if paint.editMode {
@@ -333,6 +328,20 @@ struct ContentView: View {
     }
 
     // MARK: パーツ
+
+    private func modeButton(_ icon: String, selected: Bool, label: String,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(selected ? Color.black : Color.white)
+                .frame(width: 40, height: 32)
+                .background(selected ? Color.white.opacity(0.9) : Color.white.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        }
+        .accessibilityLabel(label)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
 
     private func swatch(_ c: Color) -> some View {
         let selected = UIColor(c) == UIColor(paint.color)
