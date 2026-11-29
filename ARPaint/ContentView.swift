@@ -44,6 +44,8 @@ struct ContentView: View {
                     EmptyView()
                 } else if let msg = paint.trackingMessage {
                     pill(msg, icon: "viewfinder")
+                } else if paint.editMode {
+                    pill("線をタップして選択", icon: "hand.point.up.left")
                 } else if paint.tool == .pen && paint.drawMode != .free {
                     pill(shapeHint, icon: "hand.tap")
                 } else if !paint.hasStrokes {
@@ -63,6 +65,7 @@ struct ContentView: View {
             .animation(.easeOut(duration: 0.2), value: paint.tool)
             .animation(.easeOut(duration: 0.2), value: paint.drawMode)
             .animation(.easeOut(duration: 0.2), value: paint.shapeStage)
+            .animation(.easeOut(duration: 0.2), value: paint.editMode)
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
@@ -151,10 +154,28 @@ struct ContentView: View {
     private var bottomPanel: some View {
         VStack(spacing: 14) {
             HStack(spacing: 10) {
-                Picker("ツール", selection: $paint.tool) {
-                    ForEach(Tool.allCases) { Text($0.rawValue).tag($0) }
+                Button {
+                    paint.editMode.toggle()
+                } label: {
+                    Image(systemName: paint.editMode ? "hand.point.up.left.fill" : "pencil")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(paint.editMode ? Color.black : Color.white)
+                        .frame(width: 40, height: 32)
+                        .background(paint.editMode ? Color.white.opacity(0.9) : Color.white.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                 }
-                .pickerStyle(.segmented)
+                .accessibilityLabel(paint.editMode ? "ペイントモードに戻る" : "調整モードにする")
+
+                if paint.editMode {
+                    Text("調整モード")
+                        .font(.subheadline.weight(.semibold))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Picker("ツール", selection: $paint.tool) {
+                        ForEach(Tool.allCases) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                }
 
                 Button {
                     panelOpen.toggle()
@@ -166,7 +187,12 @@ struct ContentView: View {
                 .foregroundStyle(.white)
             }
 
-            if paint.tool == .pen {
+            if paint.editMode {
+                Text("直線・曲線で描いた線をタップすると〇が出ます。〇をドラッグして伸ばす・向きを変える・曲げる、線そのものをドラッグで移動できます。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if paint.tool == .pen {
                 Picker("描き方", selection: $paint.drawMode) {
                     ForEach(DrawMode.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -177,7 +203,7 @@ struct ContentView: View {
                 }
             }
 
-            if panelOpen {
+            if panelOpen && !paint.editMode {
                 if paint.tool == .pen {
                     penControls
                 } else {

@@ -57,6 +57,7 @@ private struct CameraRay {
     let origin: V3
     let right: V3
     let up: V3
+    let forward: V3
     let inverseVP: simd_float4x4
     let projection: simd_float4x4
     let view: simd_float4x4
@@ -70,10 +71,30 @@ private struct CameraRay {
         origin = V3(camToWorld.columns.3.x, camToWorld.columns.3.y, camToWorld.columns.3.z)
         right = V3(camToWorld.columns.0.x, camToWorld.columns.0.y, camToWorld.columns.0.z)
         up = V3(camToWorld.columns.1.x, camToWorld.columns.1.y, camToWorld.columns.1.z)
+        forward = -V3(camToWorld.columns.2.x, camToWorld.columns.2.y, camToWorld.columns.2.z)
         projection = proj
         view = viewM
         inverseVP = (proj * viewM).inverse
         self.size = size
+    }
+
+    /// 画面の点を、カメラから見て depth の奥行（正面方向の距離）にある空間の点にする
+    func point(at p: CGPoint, depth: Float) -> V3 {
+        let dir = direction(at: p)
+        let d = max(0.05, simd_dot(dir, forward))
+        return origin + dir * (depth / d)
+    }
+
+    func depth(of q: V3) -> Float {
+        simd_dot(q - origin, forward)
+    }
+
+    /// 空間の点を画面の点にする（カメラの後ろなら nil）
+    func screen(_ q: V3) -> CGPoint? {
+        let c = projection * view * SIMD4<Float>(q, 1)
+        guard c.w > 0 else { return nil }
+        return CGPoint(x: CGFloat((c.x / c.w + 1) * 0.5) * size.width,
+                       y: CGFloat((1 - c.y / c.w) * 0.5) * size.height)
     }
 
     func direction(at p: CGPoint) -> V3 {
@@ -88,6 +109,8 @@ private struct CameraRay {
 final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     // MARK: 設定（メインスレッド）
     @Published var tool: Tool = .pen { didSet { if tool != oldValue { enqueue(.cancelShape) } } }
+    /// 調整モード（直線・曲線をあとから動かす）
+    @Published var editMode = false { didSet { if editMode != oldValue { enqueue(.cancelShape); enqueue(.setEditMode(editMode)) } } }
     @Published var drawMode: DrawMode = .free { didSet { if drawMode != oldValue { enqueue(.cancelShape) } } }
     /// 曲線の曲がり具合（度）
     @Published var bend: Double = 30 { didSet { enqueue(.setBend(Float(bend))) } }
@@ -139,6 +162,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         case setBend(Float)
         case confirmShape
         case cancelShape
+        case setEditMode(Bool)
+        case editBegin(CGPoint)
     }
 
     private let lock = NSLock()
@@ -156,6 +181,20 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     private var undoStack: [Action] = []
     private var redoStack: [Action] = []
     private var shape: ShapeState?
+
+    // 調整モード
+    private enum DragKind { case handle(Int), body }
+    private struct DragState {
+        let kind: DragKind
+        let original: Stroke
+        let start: ShapeParams
+        let grab: V3
+        var preview: Stroke?
+    }
+    private var editing = false
+    private var selected: Stroke?
+    private var drag: DragState?
+    private var handleNodes: [SCNNode] = []
     private var bendDegrees: Float = 30
     private var current: Stroke?
     private var penSettings: PenSettings?
@@ -287,7 +326,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         guard let last = pts.last else { return }
         switch phase {
         case .began:
-            if tool == .pen {
+            if editMode {
+                enqueue(.editBegin(last))
+            } else if tool == .pen {
                 let s = PenSettings(brush: brush, color: UIColor(color),
                                     radius: Float(radius), distance: Float(distance))
                 if drawMode == .free {
@@ -302,7 +343,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
                 enqueue(.beginErase(last, Float(eraserSize)))
             }
         case .moved:
-            if tool == .pen && drawMode != .free { return }
+            if !editMode && tool == .pen && drawMode != .free { return }
             if !eraserRing.isHidden { moveRing(to: last) }
             enqueue(.move(pts))
         case .ended:
@@ -353,11 +394,20 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
                     pts.forEach { addPoint(at: $0, ray: ray) }
                 } else if erasing {
                     for p in pts where erase(at: p, ray: ray) { changed = true }
+                } else if drag != nil, let p = pts.last {
+                    updateDrag(to: p, ray: ray)
                 }
             case .end:
                 heldLocation = nil
                 if current != nil { endStroke(); changed = true }
                 if erasing { finishErase(); changed = true }
+                if drag != nil { if commitDrag() { changed = true } }
+            case .setEditMode(let on):
+                editing = on
+                if !on { cancelDrag(); selected = nil }
+            case .editBegin(let p):
+                heldLocation = nil
+                editBegin(at: p, ray: ray)
             case .undo:
                 cancelShapeState()
                 undoLast()
@@ -402,7 +452,12 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         }
         current?.flush()
 
-        if changed || current?.brush.isVoxel == true || shape?.preview?.brush.isVoxel == true {
+        if let sel = selected, drag == nil, !strokes.contains(where: { $0 === sel }) {
+            selected = nil
+        }
+        updateHandles(ray: ray)
+
+        if changed || current?.brush.isVoxel == true || drag?.preview?.brush.isVoxel == true || shape?.preview?.brush.isVoxel == true {
             resolveVoxels()
         }
         if changed { publishFlags() }
@@ -416,7 +471,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     /// 同じマスに複数のブロックがあるときは、後から置いたものだけ表示する
     /// （ぴったり重なった面がちらつくのを防ぐ）
     private func resolveVoxels() {
-        var list = strokes.filter { $0.brush.isVoxel }
+        var list = strokes.filter { $0.brush.isVoxel && !$0.node.isHidden }
+        if let p = drag?.preview, p.brush.isVoxel { list.append(p) }
         if let c = current, c.brush.isVoxel { list.append(c) }
         if let p = shape?.preview, p.brush.isVoxel { list.append(p) }
         guard list.count > 1 || list.contains(where: { !$0.hiddenVoxels.isEmpty }) else { return }
@@ -611,19 +667,167 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         let h = len * 0.5 * tan(max(-80, min(80, bend)) * .pi / 180)
         let c = mid + perp * h
 
-        let spacing = max(0.0015, s.radius * 0.6)
-        let approx = len + abs(h) * 1.2
-        let count = min(4000, max(2, Int(ceil(approx / spacing)) + 1))
+        let sp = ShapeParams(a: a, b: b, c: c, isCurve: sh.mode == .curve, origin: origin)
+        return Stroke.shape(sp, brush: s.brush, color: s.color, radius: s.radius, nib: sh.nib)
+    }
 
-        let st = Stroke(brush: s.brush, color: s.color, radius: s.radius, nib: sh.nib)
-        for i in 0..<count {
-            let t = Float(i) / Float(count - 1)
-            let u = 1 - t
-            let p = a * (u * u) + c * (2 * u * t) + b * (t * t)
-            st.add(p, view: safeNormalize(p - origin, viewDir))
+    // MARK: 調整モード（描画スレッド）
+
+    /// 選んだ線の〇の位置：直線は両端、曲線は両端と真ん中
+    private func handlePoints(_ sp: ShapeParams) -> [V3] {
+        sp.isCurve ? [sp.a, sp.b, sp.mid] : [sp.a, sp.b]
+    }
+
+    /// 画面上で線にどれだけ近いか（pt）
+    private func screenDistance(to s: Stroke, from p: CGPoint, ray: CameraRay) -> CGFloat {
+        let pts = s.points
+        guard !pts.isEmpty else { return .infinity }
+        let step = max(1, pts.count / 300)
+        var best = CGFloat.infinity
+        var i = 0
+        while i < pts.count {
+            if let q = ray.screen(pts[i]) {
+                best = min(best, hypot(q.x - p.x, q.y - p.y))
+            }
+            i += step
         }
-        st.finish()
-        return st
+        return best
+    }
+
+    private func editBegin(at p: CGPoint, ray: CameraRay?) {
+        guard editing, let ray else { return }
+
+        // 選んでいる線の〇をつかんだか
+        if let sel = selected, let sp = sel.shapeParams {
+            for (i, h) in handlePoints(sp).enumerated() {
+                if let q = ray.screen(h), hypot(q.x - p.x, q.y - p.y) < 30 {
+                    drag = DragState(kind: .handle(i), original: sel, start: sp, grab: h, preview: nil)
+                    return
+                }
+            }
+            // 線そのものをつかんだら全体を動かす
+            if screenDistance(to: sel, from: p, ray: ray) < 24 {
+                let grab = ray.point(at: p, depth: ray.depth(of: sp.mid))
+                drag = DragState(kind: .body, original: sel, start: sp, grab: grab, preview: nil)
+                return
+            }
+        }
+
+        // タップした近くの、調整できる線を選ぶ
+        var best: (Stroke, CGFloat)?
+        for s in strokes where s.shapeParams != nil {
+            let d = screenDistance(to: s, from: p, ray: ray)
+            if d < 28, d < (best?.1 ?? .infinity) { best = (s, d) }
+        }
+        selected = best?.0
+    }
+
+    private func updateDrag(to p: CGPoint, ray: CameraRay?) {
+        guard var d = drag, let ray else { return }
+        var sp = d.start
+        let target = ray.point(at: p, depth: ray.depth(of: d.grab))
+        let chordMid0 = (d.start.a + d.start.b) * 0.5
+        let bendOffset = d.start.c - chordMid0
+
+        switch d.kind {
+        case .handle(0):
+            sp.a = target
+            sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
+        case .handle(1):
+            sp.b = target
+            sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
+        case .handle(_):
+            // 真ん中の〇：曲線の真ん中がそこを通るように制御点を決める
+            sp.c = target * 2 - (sp.a + sp.b) * 0.5
+        case .body:
+            let delta = target - d.grab
+            sp.a += delta; sp.b += delta; sp.c += delta
+        }
+
+        d.original.node.isHidden = true
+        d.preview?.node.removeFromParentNode()
+        let st = d.original.reshaped(sp)
+        sceneView.scene.rootNode.addChildNode(st.node)
+        d.preview = st
+        drag = d
+    }
+
+    /// 調整を確定。形が変わったら true
+    private func commitDrag() -> Bool {
+        guard let d = drag else { return false }
+        drag = nil
+        guard let st = d.preview else {
+            d.original.node.isHidden = false
+            return false
+        }
+        d.original.node.isHidden = false
+        d.original.node.removeFromParentNode()
+        if let i = strokes.firstIndex(where: { $0 === d.original }) {
+            strokes[i] = st
+        } else {
+            strokes.append(st)
+        }
+        undoStack.append(.erase(removed: [d.original], added: [st]))
+        redoStack.removeAll()
+        selected = st
+        return true
+    }
+
+    private func cancelDrag() {
+        guard let d = drag else { return }
+        drag = nil
+        d.preview?.node.removeFromParentNode()
+        d.original.node.isHidden = false
+    }
+
+    private static let handleImages: (UIImage, UIImage) = {
+        func make(_ fill: UIColor) -> UIImage {
+            let size = CGSize(width: 64, height: 64)
+            return UIGraphicsImageRenderer(size: size).image { _ in
+                let r = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)
+                let path = UIBezierPath(ovalIn: r)
+                fill.setFill(); path.fill()
+                UIColor(white: 0.35, alpha: 1).setStroke()
+                path.lineWidth = 7
+                path.stroke()
+            }
+        }
+        return (make(.white), make(UIColor(red: 1, green: 0.85, blue: 0.1, alpha: 1)))
+    }()
+
+    private func makeHandleNode(yellow: Bool) -> SCNNode {
+        let plane = SCNPlane(width: 1, height: 1)
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = yellow ? Self.handleImages.1 : Self.handleImages.0
+        m.readsFromDepthBuffer = false
+        m.writesToDepthBuffer = false
+        m.isDoubleSided = true
+        plane.materials = [m]
+        let n = SCNNode(geometry: plane)
+        n.renderingOrder = 1000
+        n.constraints = [SCNBillboardConstraint()]
+        sceneView.scene.rootNode.addChildNode(n)
+        return n
+    }
+
+    /// 〇の位置と大きさを毎コマ更新（画面上でいつも同じ大きさに見えるように）
+    private func updateHandles(ray: CameraRay?) {
+        if handleNodes.isEmpty {
+            handleNodes = [makeHandleNode(yellow: false), makeHandleNode(yellow: false), makeHandleNode(yellow: true)]
+        }
+        let target = drag?.preview ?? selected
+        let pts = (editing ? target?.shapeParams : nil).map(handlePoints) ?? []
+        for (i, n) in handleNodes.enumerated() {
+            guard i < pts.count, let ray else {
+                n.isHidden = true
+                continue
+            }
+            n.isHidden = false
+            n.simdPosition = pts[i]
+            let dist = max(0.05, simd_distance(pts[i], ray.origin))
+            n.simdScale = V3(repeating: dist * 0.055)
+        }
     }
 
     private func undoLast() {

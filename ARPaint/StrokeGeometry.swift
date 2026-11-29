@@ -341,6 +341,9 @@ final class Stroke {
     let order: Int
     private static var nextOrder = 0
 
+    /// 直線・曲線モードで描いた線の形（調整モードで使う）
+    var shapeParams: ShapeParams?
+
     /// 後から置かれたブロックに隠されたマス
     private(set) var hiddenVoxels = Set<SIMD3<Int32>>()
     let node = SCNNode()
@@ -674,5 +677,49 @@ final class Stroke {
             emit(m, 0)
         }
         return out
+    }
+}
+
+// MARK: - 直線・曲線（あとから調整できる線）
+
+/// 2次ベジェ曲線：a=始点 b=終点 c=制御点（直線なら中点）
+struct ShapeParams {
+    var a: V3
+    var b: V3
+    var c: V3
+    var isCurve: Bool
+    /// 描いたときのカメラ位置（線の向きの計算に使う）
+    var origin: V3
+
+    func point(_ t: Float) -> V3 {
+        let u = 1 - t
+        return a * (u * u) + c * (2 * u * t) + b * (t * t)
+    }
+
+    /// 曲線の真ん中の点
+    var mid: V3 { point(0.5) }
+}
+
+extension Stroke {
+    static func shape(_ sp: ShapeParams, brush: Brush, color: UIColor, radius: Float,
+                      nib: V3, order: Int? = nil) -> Stroke {
+        let spacing = max(0.0015, radius * 0.6)
+        let approx = simd_length(sp.c - sp.a) + simd_length(sp.b - sp.c)
+        let count = min(4000, max(2, Int(ceil(approx / spacing)) + 1))
+        let fallback = safeNormalize(sp.mid - sp.origin, V3(0, 0, -1))
+
+        let st = Stroke(brush: brush, color: color, radius: radius, nib: nib, order: order)
+        for i in 0..<count {
+            let p = sp.point(Float(i) / Float(count - 1))
+            st.add(p, view: safeNormalize(p - sp.origin, fallback))
+        }
+        st.shapeParams = sp
+        st.finish()
+        return st
+    }
+
+    /// 同じ見た目のまま、形だけ変えた線を作る
+    func reshaped(_ sp: ShapeParams) -> Stroke {
+        Stroke.shape(sp, brush: brush, color: color, radius: radius, nib: nib, order: order)
     }
 }
