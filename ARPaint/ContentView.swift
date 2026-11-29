@@ -160,9 +160,8 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 44)
                 Slider(value: $paint.distance, in: 0.1...1.5)
-                Image(systemName: "arrow.up.and.down.and.sparkles")
-                    .foregroundStyle(.secondary)
-                    .frame(width: 34)
+                DepthArrowIcon()
+                    .frame(width: 34, height: 30)
             }
         }
     }
@@ -250,5 +249,27 @@ struct BrushPicker: View {
             .navigationBarTitleDisplayMode(.inline)
         }
         .presentationDetents([.medium, .large])
+    }
+}
+
+/// 奥行きアイコン：上（奥）が小さく、下（手前）が大きい両矢印
+struct DepthArrowIcon: View {
+    var body: some View {
+        Canvas { ctx, size in
+            let s = min(size.width / 28, size.height / 40)
+            let ox = (size.width - 28 * s) / 2
+            let oy = (size.height - 40 * s) / 2
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * s, y: oy + y * s) }
+            func line(_ pts: [CGPoint], _ width: CGFloat) {
+                var path = Path()
+                path.addLines(pts)
+                ctx.stroke(path, with: .style(.secondary),
+                           style: StrokeStyle(lineWidth: width * s, lineCap: .round, lineJoin: .round))
+            }
+            line([p(14, 6), p(14, 34)], 2.6)
+            line([p(11, 9), p(14, 5.5), p(17, 9)], 2.4)
+            line([p(7.5, 28), p(14, 35), p(20.5, 28)], 3)
+        }
+        .accessibilityLabel("奥行き")
     }
 }
