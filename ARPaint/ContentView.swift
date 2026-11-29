@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var confirmClear = false
     @State private var panelOpen = true
     @State private var showBrushes = false
+    @AppStorage("showGuide") private var showGuide = true
 
     private let palette: [Color] = [
         Color(red: 1.0, green: 0.3, blue: 0.55),
@@ -29,6 +30,13 @@ struct ContentView: View {
         ZStack {
             ARViewContainer(controller: paint)
                 .ignoresSafeArea()
+
+            if showGuide {
+                PerspectiveGuide(distance: paint.distance)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
 
             VStack(spacing: 12) {
                 topBar
@@ -98,11 +106,31 @@ struct ContentView: View {
                     .allowsHitTesting(false)
                 Spacer()
             }
+            guideButton
             recordButton
             circleButton("camera.fill") { paint.saveSnapshot() }
                 .disabled(paint.isRecording)
                 .opacity(paint.isRecording ? 0.4 : 1)
         }
+    }
+
+    private var guideButton: some View {
+        Button {
+            withAnimation(.easeOut(duration: 0.2)) { showGuide.toggle() }
+        } label: {
+            Image(systemName: "perspective")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(showGuide ? Color.black : Color.white)
+                .frame(width: 46, height: 46)
+                .background {
+                    if showGuide {
+                        Circle().fill(Color.white.opacity(0.9))
+                    } else {
+                        Circle().fill(.ultraThinMaterial)
+                    }
+                }
+        }
+        .accessibilityLabel(showGuide ? "補助線を隠す" : "補助線を表示")
     }
 
     private var recordButton: some View {
@@ -364,5 +392,34 @@ struct DepthArrowIcon: View {
             line([p(7.5, 28), p(14, 35), p(20.5, 28)], 3)
         }
         .accessibilityLabel("奥行き")
+    }
+}
+
+/// 奥行の補助線：画面の四隅から中心への線と、ペン先の奥行の位置を示す枠
+struct PerspectiveGuide: View {
+    let distance: Double
+
+    var body: some View {
+        Canvas { ctx, size in
+            let inset: CGFloat = 8
+            let outer = CGRect(origin: .zero, size: size).insetBy(dx: inset, dy: inset)
+            let c = CGPoint(x: size.width / 2, y: size.height / 2)
+            // 奥行が深いほど内側の枠を小さく
+            let frac = CGFloat(min(0.95, max(0.08, 0.16 / distance)))
+            let inner = CGRect(x: c.x - outer.width / 2 * frac, y: c.y - outer.height / 2 * frac,
+                               width: outer.width * frac, height: outer.height * frac)
+
+            var path = Path()
+            path.addRoundedRect(in: outer, cornerSize: CGSize(width: 10, height: 10))
+            path.addRect(inner)
+            for corner in [CGPoint(x: outer.minX, y: outer.minY), CGPoint(x: outer.maxX, y: outer.minY),
+                           CGPoint(x: outer.minX, y: outer.maxY), CGPoint(x: outer.maxX, y: outer.maxY)] {
+                path.move(to: corner)
+                path.addLine(to: c)
+            }
+            ctx.stroke(path, with: .color(.white.opacity(0.38)), lineWidth: 1)
+            ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2.5, y: c.y - 2.5, width: 5, height: 5)),
+                     with: .color(.white.opacity(0.5)))
+        }
     }
 }
