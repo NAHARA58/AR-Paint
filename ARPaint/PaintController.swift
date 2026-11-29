@@ -402,7 +402,41 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         }
         current?.flush()
 
+        if changed || current?.brush.isVoxel == true || shape?.preview?.brush.isVoxel == true {
+            resolveVoxels()
+        }
         if changed { publishFlags() }
+    }
+
+    private struct VoxelKey: Hashable {
+        let grid: Int
+        let cell: SIMD3<Int32>
+    }
+
+    /// 同じマスに複数のブロックがあるときは、後から置いたものだけ表示する
+    /// （ぴったり重なった面がちらつくのを防ぐ）
+    private func resolveVoxels() {
+        var list = strokes.filter { $0.brush.isVoxel }
+        if let c = current, c.brush.isVoxel { list.append(c) }
+        if let p = shape?.preview, p.brush.isVoxel { list.append(p) }
+        guard list.count > 1 || list.contains(where: { !$0.hiddenVoxels.isEmpty }) else { return }
+        list.sort { $0.order < $1.order }
+
+        var owner: [VoxelKey: ObjectIdentifier] = [:]
+        var cellsOf: [ObjectIdentifier: [SIMD3<Int32>]] = [:]
+        for s in list {
+            let cells = s.voxelCells()
+            cellsOf[ObjectIdentifier(s)] = cells
+            for c in cells { owner[VoxelKey(grid: s.voxelGrid, cell: c)] = ObjectIdentifier(s) }
+        }
+        for s in list {
+            let id = ObjectIdentifier(s)
+            var hidden = Set<SIMD3<Int32>>()
+            for c in cellsOf[id] ?? [] where owner[VoxelKey(grid: s.voxelGrid, cell: c)] != id {
+                hidden.insert(c)
+            }
+            s.setHiddenVoxels(hidden)
+        }
     }
 
     private func publishFlags() {

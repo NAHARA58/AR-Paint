@@ -337,6 +337,12 @@ final class Stroke {
     let radius: Float
     let nib: V3
     let seed: Int
+    /// 描いた順番（消しゴムで分かれた線は元の順番を引き継ぐ）
+    let order: Int
+    private static var nextOrder = 0
+
+    /// 後から置かれたブロックに隠されたマス
+    private(set) var hiddenVoxels = Set<SIMD3<Int32>>()
     let node = SCNNode()
 
     private(set) var points: [V3] = []
@@ -359,7 +365,14 @@ final class Stroke {
 
     var lastPoint: V3? { points.last }
 
-    init(brush: Brush, color: UIColor, radius: Float, nib: V3, seed: Int = Int.random(in: 0..<1_000_000)) {
+    init(brush: Brush, color: UIColor, radius: Float, nib: V3,
+         seed: Int = Int.random(in: 0..<1_000_000), order: Int? = nil) {
+        if let order {
+            self.order = order
+        } else {
+            self.order = Stroke.nextOrder
+            Stroke.nextOrder += 1
+        }
         self.brush = brush
         self.color = color
         self.radius = radius
@@ -370,7 +383,7 @@ final class Stroke {
 
     /// 消しゴムで分割された一部から新しい線を作る
     convenience init(fragmentOf s: Stroke, points: [V3], views: [V3]) {
-        self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, seed: s.seed)
+        self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, seed: s.seed, order: s.order)
         self.points = points
         self.views = views
         finished = true
@@ -455,6 +468,22 @@ final class Stroke {
         }
     }
 
+    /// ブロックのマス目の大きさ（同じ大きさどうしだけ重なりを判定する）
+    var voxelGrid: Int { Int((voxelSize * 100_000).rounded()) }
+
+    /// このブロック線が置いたマスの一覧
+    func voxelCells() -> [SIMD3<Int32>] {
+        updateVoxels()
+        return voxelKeys
+    }
+
+    /// 隠すマスを設定して、変わったときだけ作り直す
+    func setHiddenVoxels(_ cells: Set<SIMD3<Int32>>) {
+        guard cells != hiddenVoxels else { return }
+        hiddenVoxels = cells
+        rebuildAll()
+    }
+
     private func updateVoxels() {
         let s = voxelSize
         func insert(_ p: V3, _ owner: Int) {
@@ -484,7 +513,7 @@ final class Stroke {
         let s = voxelSize
         let kinds = materials.count
         var ms = [Mesh](repeating: Mesh(), count: kinds)
-        for (k, owner) in zip(voxelKeys, voxelOwner) where own.contains(owner) {
+        for (k, owner) in zip(voxelKeys, voxelOwner) where own.contains(owner) && !hiddenVoxels.contains(k) {
             let center = (V3(Float(k.x), Float(k.y), Float(k.z)) + 0.5) * s
             let shade = Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * Float(kinds)) % kinds
             ms[shade].addCube(center, s * 0.5)
