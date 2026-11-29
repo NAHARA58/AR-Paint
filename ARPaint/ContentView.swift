@@ -32,7 +32,9 @@ struct ContentView: View {
 
             VStack(spacing: 12) {
                 topBar
-                if let msg = paint.trackingMessage {
+                if paint.isRecording {
+                    EmptyView()
+                } else if let msg = paint.trackingMessage {
                     pill(msg, icon: "viewfinder")
                 } else if !paint.hasStrokes {
                     pill("画面をなぞって空間に描こう", icon: "hand.draw")
@@ -72,8 +74,40 @@ struct ContentView: View {
             circleButton("arrow.uturn.backward", disabled: !paint.canUndo) { paint.undo() }
             circleButton("trash", disabled: !paint.hasStrokes) { confirmClear = true }
             Spacer()
+            if paint.isRecording {
+                Label(String(format: "%d:%02d", paint.recordingSeconds / 60, paint.recordingSeconds % 60),
+                      systemImage: "record.circle")
+                    .font(.subheadline.monospacedDigit().weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .background(Color.red.opacity(0.85), in: Capsule())
+                    .allowsHitTesting(false)
+                Spacer()
+            }
+            recordButton
             circleButton("camera.fill") { paint.saveSnapshot() }
+                .disabled(paint.isRecording)
+                .opacity(paint.isRecording ? 0.4 : 1)
         }
+    }
+
+    private var recordButton: some View {
+        Button {
+            paint.toggleRecording()
+        } label: {
+            ZStack {
+                Circle().fill(.ultraThinMaterial)
+                Circle().stroke(.white, lineWidth: 2.5).padding(9)
+                if paint.isRecording {
+                    RoundedRectangle(cornerRadius: 3).fill(Color.red).frame(width: 15, height: 15)
+                } else {
+                    Circle().fill(Color.red).padding(13)
+                }
+            }
+            .frame(width: 46, height: 46)
+        }
+        .accessibilityLabel(paint.isRecording ? "録画を止める" : "録画する")
     }
 
     // MARK: 下部パネル

@@ -95,6 +95,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     @Published private(set) var hasStrokes = false
     @Published private(set) var trackingMessage: String?
     @Published var toast: String?
+    @Published private(set) var isRecording = false
+    @Published private(set) var recordingSeconds = 0
+
+    private var recorder: VideoRecorder?
+    private var recordTimer: Timer?
 
     let sceneView = PaintSceneView(frame: .zero)
     private let eraserRing = UIView()
@@ -179,7 +184,49 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     }
 
     func pause() {
+        if isRecording { stopRecording() }
         sceneView.session.pause()
+    }
+
+    // MARK: 録画（メインスレッド）
+
+    func toggleRecording() {
+        isRecording ? stopRecording() : startRecording()
+    }
+
+    private func startRecording() {
+        guard let device = sceneView.device,
+              let rec = VideoRecorder(device: device, scene: sceneView.scene, viewSize: sceneView.bounds.size) else {
+            showToast("録画を開始できませんでした")
+            return
+        }
+        lock.lock(); recorder = rec; lock.unlock()
+        isRecording = true
+        recordingSeconds = 0
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.recordingSeconds += 1
+        }
+    }
+
+    private func stopRecording() {
+        lock.lock(); let rec = recorder; recorder = nil; lock.unlock()
+        recordTimer?.invalidate()
+        recordTimer = nil
+        isRecording = false
+        guard let rec else { return }
+        showToast("動画を保存しています…")
+        rec.stop { [weak self] url in
+            guard let url else {
+                DispatchQueue.main.async { self?.showToast("動画を保存できませんでした") }
+                return
+            }
+            VideoRecorder.saveToPhotos(url) { ok in
+                DispatchQueue.main.async {
+                    self?.showToast(ok ? "動画を写真に保存しました" : "写真への保存が許可されていません")
+                }
+            }
+        }
     }
 
     func resetWorld() {
@@ -444,6 +491,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         }
         eraseRemoved = []
         eraseAdded = []
+    }
+
+    func renderer(_ renderer: SCNSceneRenderer, didRenderScene scene: SCNScene, atTime time: TimeInterval) {
+        lock.lock(); let rec = recorder; lock.unlock()
+        rec?.capture(pointOfView: sceneView.pointOfView, time: time)
     }
 
     // MARK: ARSessionObserver

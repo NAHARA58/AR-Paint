@@ -14,7 +14,7 @@ targets:
       properties:
         CFBundleDisplayName: ARペイント
         NSCameraUsageDescription: 空間に絵を描くためにカメラを使用します
-        NSPhotoLibraryAddUsageDescription: 描いた絵を写真に保存します
+        NSPhotoLibraryAddUsageDescription: 描いた絵や動画を写真に保存します
         UILaunchScreen: {}
         UIRequiredDeviceCapabilities: [arkit]
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
