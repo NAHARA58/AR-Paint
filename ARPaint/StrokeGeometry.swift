@@ -197,7 +197,7 @@ enum BrushMaterials {
     static func make(_ brush: Brush, _ c: UIColor) -> [SCNMaterial] {
         switch brush {
         case .brush: return [pbr(c, 0.35, 0.05)]
-        case .metallic: return [pbr(c, 0.12, 1.0)]
+        case .metallic: return [metal(c)]
         case .calligraphyBrush: return [pbr(c, 0.5, 0)]
         case .airbrush: return [flat(c, 0.8, depthWrite: false)]
         case .marker: return [flat(c, 0.85, depthWrite: false)]
@@ -222,6 +222,23 @@ enum BrushMaterials {
         return m
     }
 
+    /// 不透明でくっきり光る金属。周りの映り込みはカメラ映像ではなく、
+    /// 色に合わせて作ったスタジオ風の景色を使う
+    private static func metal(_ c: UIColor) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .blinn
+        m.diffuse.contents = c.blended(with: .black, amount: 0.7)
+        m.specular.contents = UIColor.white
+        m.shininess = 80
+        m.reflective.contents = MetalEnvironment.cubeMap(tint: c)
+        m.reflective.intensity = 1.0
+        m.fresnelExponent = 0
+        m.transparency = 1
+        m.writesToDepthBuffer = true
+        m.isDoubleSided = true
+        return m
+    }
+
     private static func flat(_ c: UIColor, _ alpha: CGFloat, depthWrite: Bool) -> SCNMaterial {
         let m = SCNMaterial()
         m.lightingModel = .constant
@@ -231,6 +248,49 @@ enum BrushMaterials {
         m.writesToDepthBuffer = depthWrite
         m.isDoubleSided = true
         return m
+    }
+}
+
+// MARK: - 金属用の映り込み
+
+enum MetalEnvironment {
+    /// +X, -X, +Y, -Y, +Z, -Z の6面
+    static func cubeMap(tint c: UIColor) -> [UIImage] {
+        let side = sideImage(c)
+        let top = solid(c.blended(with: .white, amount: 0.75))
+        let bottom = solid(c.blended(with: .black, amount: 0.85))
+        return [side, side, top, bottom, side, side]
+    }
+
+    private static let size = CGSize(width: 128, height: 128)
+
+    private static func solid(_ color: UIColor) -> UIImage {
+        UIGraphicsImageRenderer(size: size).image { ctx in
+            color.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+    }
+
+    /// 上が明るく、地平線あたりに強いハイライト、下が暗い
+    private static func sideImage(_ c: UIColor) -> UIImage {
+        UIGraphicsImageRenderer(size: size).image { ctx in
+            let stops: [(CGFloat, UIColor)] = [
+                (0.00, c.blended(with: .white, amount: 0.55)),
+                (0.30, c.blended(with: .black, amount: 0.25)),
+                (0.42, c.blended(with: .white, amount: 0.92)),
+                (0.48, c.blended(with: .white, amount: 0.6)),
+                (0.56, c.blended(with: .black, amount: 0.55)),
+                (0.75, c.blended(with: .black, amount: 0.8)),
+                (0.86, c.blended(with: .white, amount: 0.2)),
+                (1.00, c.blended(with: .black, amount: 0.85)),
+            ]
+            let colors = stops.map { $0.1.cgColor } as CFArray
+            let locations = stops.map { $0.0 }
+            guard let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                        colors: colors, locations: locations) else { return }
+            ctx.cgContext.drawLinearGradient(grad, start: .zero,
+                                             end: CGPoint(x: 0, y: size.height), options: [])
+        }
     }
 }
 
@@ -368,13 +428,47 @@ final class Stroke {
             if let g = m.geometry(materials[mi]) { out.append((g, order)) }
         }
 
+        // エアブラシ：細かい点を霧のように散らす
+        func spray(_ idxs: Range<Int>, along alongScale: Float) {
+            var sp: [SCNVector3] = []
+            // 太さに比例して広がる面積（≈r²）に合わせて点の数を増やし、
+            // 太くしても密度（色の濃さ）が落ちないようにする
+            let k = r / 0.005
+            let perPoint = min(220, max(8, Int((10 * k * k).rounded())))
+            sp.reserveCapacity(idxs.count * perPoint)
+            for i in idxs {
+                for j in 0..<perPoint {
+                    let h = i &* 256 &+ j
+                    let a = hash01(h, seed) * 2 * .pi
+                    let g = (hash01(h, seed &+ 1) + hash01(h, seed &+ 2) + hash01(h, seed &+ 3)) / 3
+                    let d = abs(g - 0.5) * 2 * r * 3.2
+                    let along = (hash01(h, seed &+ 4) - 0.5) * alongScale
+                    let dir = cos(a) * f.n[i] + sin(a) * f.b[i]
+                    sp.append((pts[i] + dir * d + f.t[i] * along).scn)
+                }
+            }
+            guard !sp.isEmpty else { return }
+            let el = SCNGeometryElement(indices: Array(0..<UInt32(sp.count)), primitiveType: .point)
+            el.pointSize = CGFloat(r * 0.45)
+            el.minimumPointScreenSpaceRadius = 1
+            el.maximumPointScreenSpaceRadius = 8
+            let g = SCNGeometry(sources: [SCNGeometrySource(vertices: sp)], elements: [el])
+            g.materials = [materials[0]]
+            out.append((g, 3))
+        }
+
         // 1点だけ（タップした瞬間）は球で表示
         if n == 1 {
+            if brush == .airbrush {
+                // 一瞬タップしたときも塗りつぶしの丸ではなく霧状にする
+                spray(0..<1, along: r * 4)
+                return out
+            }
             var m = Mesh()
             let rr: Float
             switch brush {
             case .pencil: rr = max(r * 0.32, 0.0007)
-            case .calligraphyBrush, .airbrush: rr = r * 0.6
+            case .calligraphyBrush: rr = r * 0.6
             case .neon: rr = r * 0.75
             default: rr = r
             }
@@ -420,32 +514,7 @@ final class Stroke {
             emit(m, 0)
 
         case .airbrush:
-            var sp: [SCNVector3] = []
-            // 太さに比例して広がる面積（≈r²）に合わせて点の数を増やし、
-            // 太くしても密度（色の濃さ）が落ちないようにする
-            let k = r / 0.005
-            let perPoint = min(220, max(8, Int((10 * k * k).rounded())))
-            sp.reserveCapacity(own.count * perPoint)
-            for i in own {
-                for j in 0..<perPoint {
-                    let h = i &* 256 &+ j
-                    let a = hash01(h, seed) * 2 * .pi
-                    let g = (hash01(h, seed &+ 1) + hash01(h, seed &+ 2) + hash01(h, seed &+ 3)) / 3
-                    let d = abs(g - 0.5) * 2 * r * 3.2
-                    let along = (hash01(h, seed &+ 4) - 0.5) * r * 1.4
-                    let dir = cos(a) * f.n[i] + sin(a) * f.b[i]
-                    sp.append((pts[i] + dir * d + f.t[i] * along).scn)
-                }
-            }
-            if !sp.isEmpty {
-                let el = SCNGeometryElement(indices: Array(0..<UInt32(sp.count)), primitiveType: .point)
-                el.pointSize = CGFloat(r * 0.45)
-                el.minimumPointScreenSpaceRadius = 1
-                el.maximumPointScreenSpaceRadius = 8
-                let g = SCNGeometry(sources: [SCNGeometrySource(vertices: sp)], elements: [el])
-                g.materials = [materials[0]]
-                out.append((g, 3))
-            }
+            spray(own, along: r * 1.4)
 
         case .marker:
             var m = Mesh()
