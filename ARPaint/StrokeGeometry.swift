@@ -229,6 +229,8 @@ enum BrushMaterials {
             return [flat(c.blended(with: .white, amount: 0.55), 1, depthWrite: true), glow]
         case .ribbon: return [pbr(c, 0.2, 0.5)]
         case .dots: return [pbr(c, 0.3, 0.1)]
+        case .voxelSimple: return [lambert(c)]
+        case .voxelMetal: return [metal(c)]
         case .voxel:
             return [lambert(c),
                     lambert(c.blended(with: .black, amount: 0.12)),
@@ -480,10 +482,11 @@ final class Stroke {
     private func buildVoxels(own: Range<Int>) -> [(SCNGeometry, Int)] {
         updateVoxels()
         let s = voxelSize
-        var ms = [Mesh(), Mesh(), Mesh()]
+        let kinds = materials.count
+        var ms = [Mesh](repeating: Mesh(), count: kinds)
         for (k, owner) in zip(voxelKeys, voxelOwner) where own.contains(owner) {
             let center = (V3(Float(k.x), Float(k.y), Float(k.z)) + 0.5) * s
-            let shade = Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * 3) % 3
+            let shade = Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * Float(kinds)) % kinds
             ms[shade].addCube(center, s * 0.5)
         }
         var out: [(SCNGeometry, Int)] = []
@@ -494,7 +497,7 @@ final class Stroke {
     }
 
     private func build(_ f: Frames, range: Range<Int>, own: Range<Int>) -> [(SCNGeometry, Int)] {
-        if brush == .voxel {
+        if brush.isVoxel {
             return buildVoxels(own: points.count == 1 ? 0..<1 : own)
         }
         let pts = points
@@ -631,7 +634,7 @@ final class Stroke {
             m.addRibbon(pts, f, range, cross: { f.n[$0] }, halfWidth: { r * 2.2 * taper($0, 0.15, 8) })
             emit(m, 0)
 
-        case .voxel:
+        case .voxelSimple, .voxel, .voxelMetal:
             break
 
         case .dots:

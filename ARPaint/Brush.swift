@@ -11,9 +11,13 @@ enum Brush: String, CaseIterable, Identifiable {
     case neon
     case ribbon
     case dots
+    case voxelSimple
     case voxel
+    case voxelMetal
 
     var id: String { rawValue }
+
+    var isVoxel: Bool { self == .voxelSimple || self == .voxel || self == .voxelMetal }
 
     var name: String {
         switch self {
@@ -27,7 +31,9 @@ enum Brush: String, CaseIterable, Identifiable {
         case .neon: return "ネオン"
         case .ribbon: return "リボン"
         case .dots: return "ドット"
-        case .voxel: return "ブロック"
+        case .voxelSimple: return "ブロック（シンプル）"
+        case .voxel: return "ブロック（ランダム）"
+        case .voxelMetal: return "ブロック（メタリック）"
         }
     }
 }
@@ -94,7 +100,7 @@ struct BrushPreview: View {
                 ctx.stroke(path.offsetBy(dx: 0, dy: -1.5), with: .color(Color.white.opacity(0.35)), lineWidth: 1.5)
             case .dots:
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 6, lineCap: .round, dash: [0.1, 8]))
-            case .voxel:
+            case .voxelSimple, .voxel, .voxelMetal:
                 // 曲線をマス目にそろえて四角を並べる
                 let cell: CGFloat = 6
                 var seen = Set<[Int]>()
@@ -103,8 +109,12 @@ struct BrushPreview: View {
                     let key = [Int((c.x / cell).rounded(.down)), Int((c.y / cell).rounded(.down))]
                     guard seen.insert(key).inserted else { continue }
                     let rect = CGRect(x: CGFloat(key[0]) * cell, y: CGFloat(key[1]) * cell, width: cell, height: cell)
-                    let shade = 0.75 + 0.25 * Double(rnd(key[0] &* 31 &+ key[1]))
+                    let shade = brush == .voxel ? 0.75 + 0.25 * Double(rnd(key[0] &* 31 &+ key[1])) : 1
                     ctx.fill(Path(rect), with: .color(color.opacity(shade)))
+                    if brush == .voxelMetal {
+                        let hl = CGRect(x: rect.minX + 1, y: rect.minY + 1, width: cell * 0.45, height: cell * 0.3)
+                        ctx.fill(Path(hl), with: .color(Color.white.opacity(0.8)))
+                    }
                     ctx.stroke(Path(rect), with: .color(Color.black.opacity(0.35)), lineWidth: 0.8)
                 }
             }

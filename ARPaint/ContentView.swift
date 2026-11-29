@@ -96,16 +96,11 @@ struct ContentView: View {
         Button {
             paint.toggleRecording()
         } label: {
-            ZStack {
-                Circle().fill(.ultraThinMaterial)
-                Circle().stroke(.white, lineWidth: 2.5).padding(9)
-                if paint.isRecording {
-                    RoundedRectangle(cornerRadius: 3).fill(Color.red).frame(width: 15, height: 15)
-                } else {
-                    Circle().fill(Color.red).padding(13)
-                }
-            }
-            .frame(width: 46, height: 46)
+            Image(systemName: paint.isRecording ? "stop.fill" : "video.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(paint.isRecording ? Color.red : Color.white)
+                .frame(width: 46, height: 46)
+                .background(.ultraThinMaterial, in: Circle())
         }
         .accessibilityLabel(paint.isRecording ? "録画を止める" : "録画する")
     }
