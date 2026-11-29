@@ -1,0 +1,28 @@
+name: ARPaint
+options:
+  bundleIdPrefix: com.example
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  ARPaint:
+    type: application
+    platform: iOS
+    sources: [ARPaint]
+    scheme: {}
+    info:
+      path: ARPaint/Info.plist
+      properties:
+        CFBundleDisplayName: ARペイント
+        NSCameraUsageDescription: 空間に絵を描くためにカメラを使用します
+        NSPhotoLibraryAddUsageDescription: 描いた絵を写真に保存します
+        UILaunchScreen: {}
+        UIRequiredDeviceCapabilities: [arkit]
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIStatusBarHidden: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.example.arpaint
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
