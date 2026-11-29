@@ -11,6 +11,7 @@ enum Brush: String, CaseIterable, Identifiable {
     case neon
     case ribbon
     case dots
+    case voxel
 
     var id: String { rawValue }
 
@@ -26,6 +27,7 @@ enum Brush: String, CaseIterable, Identifiable {
         case .neon: return "ネオン"
         case .ribbon: return "リボン"
         case .dots: return "ドット"
+        case .voxel: return "ブロック"
         }
     }
 }
@@ -92,6 +94,19 @@ struct BrushPreview: View {
                 ctx.stroke(path.offsetBy(dx: 0, dy: -1.5), with: .color(Color.white.opacity(0.35)), lineWidth: 1.5)
             case .dots:
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 6, lineCap: .round, dash: [0.1, 8]))
+            case .voxel:
+                // 曲線をマス目にそろえて四角を並べる
+                let cell: CGFloat = 6
+                var seen = Set<[Int]>()
+                for i in 0...80 {
+                    let c = point(CGFloat(i) / 80)
+                    let key = [Int((c.x / cell).rounded(.down)), Int((c.y / cell).rounded(.down))]
+                    guard seen.insert(key).inserted else { continue }
+                    let rect = CGRect(x: CGFloat(key[0]) * cell, y: CGFloat(key[1]) * cell, width: cell, height: cell)
+                    let shade = 0.75 + 0.25 * Double(rnd(key[0] &* 31 &+ key[1]))
+                    ctx.fill(Path(rect), with: .color(color.opacity(shade)))
+                    ctx.stroke(Path(rect), with: .color(Color.black.opacity(0.35)), lineWidth: 0.8)
+                }
             }
         }
     }

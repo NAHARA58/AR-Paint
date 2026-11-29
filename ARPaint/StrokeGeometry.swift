@@ -170,6 +170,26 @@ struct Mesh {
         }
     }
 
+    mutating func addCube(_ center: V3, _ half: Float) {
+        let faces: [(V3, V3, V3)] = [
+            (V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)),
+            (V3(-1, 0, 0), V3(0, 1, 0), V3(0, 0, -1)),
+            (V3(0, 1, 0), V3(0, 0, 1), V3(1, 0, 0)),
+            (V3(0, -1, 0), V3(0, 0, -1), V3(1, 0, 0)),
+            (V3(0, 0, 1), V3(1, 0, 0), V3(0, 1, 0)),
+            (V3(0, 0, -1), V3(-1, 0, 0), V3(0, 1, 0)),
+        ]
+        for (nrm, u, v) in faces {
+            let base = UInt32(pos.count)
+            let c = center + nrm * half
+            for (a, b) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
+                pos.append(c + u * (a * half) + v * (b * half))
+                nor.append(nrm)
+            }
+            idx += [base, base + 1, base + 2, base, base + 2, base + 3]
+        }
+    }
+
     mutating func addSphere(_ center: V3, _ r: Float, lat: Int = 6, lon: Int = 10) {
         let base = UInt32(pos.count)
         for i in 0...lat {
@@ -209,6 +229,10 @@ enum BrushMaterials {
             return [flat(c.blended(with: .white, amount: 0.55), 1, depthWrite: true), glow]
         case .ribbon: return [pbr(c, 0.2, 0.5)]
         case .dots: return [pbr(c, 0.3, 0.1)]
+        case .voxel:
+            return [lambert(c),
+                    lambert(c.blended(with: .black, amount: 0.12)),
+                    lambert(c.blended(with: .white, amount: 0.12))]
         }
     }
 
@@ -236,6 +260,13 @@ enum BrushMaterials {
         m.transparency = 1
         m.writesToDepthBuffer = true
         m.isDoubleSided = true
+        return m
+    }
+
+    private static func lambert(_ c: UIColor) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .lambert
+        m.diffuse.contents = c
         return m
     }
 
@@ -314,6 +345,13 @@ final class Stroke {
     private var chunkStarts: [Int] = []
     private var chunkNodes: [SCNNode] = []
     private static let chunkSize = 48
+
+    // ブロック用：マス目ごとに1個だけ置く
+    private var voxelKeys: [SIMD3<Int32>] = []
+    private var voxelOwner: [Int] = []
+    private var voxelSet = Set<SIMD3<Int32>>()
+    private var voxelDone = 0
+    private var voxelSize: Float { max(0.008, radius * 3) }
     private var frameCache = Frames()
     private var dirtyFrom: Int?
 
@@ -415,7 +453,50 @@ final class Stroke {
         }
     }
 
+    private func updateVoxels() {
+        let s = voxelSize
+        func insert(_ p: V3, _ owner: Int) {
+            let k = SIMD3<Int32>(Int32(floor(p.x / s)), Int32(floor(p.y / s)), Int32(floor(p.z / s)))
+            if voxelSet.insert(k).inserted {
+                voxelKeys.append(k)
+                voxelOwner.append(owner)
+            }
+        }
+        while voxelDone < points.count {
+            let i = voxelDone
+            let p = points[i]
+            if i == 0 {
+                insert(p, 0)
+            } else {
+                // 速く動かしてもすき間ができないよう、前の点との間も埋める
+                let a = points[i - 1]
+                let steps = max(1, Int(ceil(simd_distance(a, p) / (s * 0.5))))
+                for k in 1...steps { insert(a + (p - a) * (Float(k) / Float(steps)), i) }
+            }
+            voxelDone += 1
+        }
+    }
+
+    private func buildVoxels(own: Range<Int>) -> [(SCNGeometry, Int)] {
+        updateVoxels()
+        let s = voxelSize
+        var ms = [Mesh(), Mesh(), Mesh()]
+        for (k, owner) in zip(voxelKeys, voxelOwner) where own.contains(owner) {
+            let center = (V3(Float(k.x), Float(k.y), Float(k.z)) + 0.5) * s
+            let shade = Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * 3) % 3
+            ms[shade].addCube(center, s * 0.5)
+        }
+        var out: [(SCNGeometry, Int)] = []
+        for (i, m) in ms.enumerated() {
+            if let g = m.geometry(materials[i]) { out.append((g, 0)) }
+        }
+        return out
+    }
+
     private func build(_ f: Frames, range: Range<Int>, own: Range<Int>) -> [(SCNGeometry, Int)] {
+        if brush == .voxel {
+            return buildVoxels(own: points.count == 1 ? 0..<1 : own)
+        }
         let pts = points
         let n = pts.count
         let r = radius
@@ -549,6 +630,9 @@ final class Stroke {
             var m = Mesh()
             m.addRibbon(pts, f, range, cross: { f.n[$0] }, halfWidth: { r * 2.2 * taper($0, 0.15, 8) })
             emit(m, 0)
+
+        case .voxel:
+            break
 
         case .dots:
             var m = Mesh()
