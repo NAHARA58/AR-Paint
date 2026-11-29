@@ -81,7 +81,8 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
         sceneView.session.delegate = self
         sceneView.autoenablesDefaultLighting = true
         sceneView.automaticallyUpdatesLighting = true
-        sceneView.antialiasingMode = .multisampling4X
+        sceneView.antialiasingMode = .multisampling2X
+        sceneView.preferredFramesPerSecond = 60
         sceneView.onTouch = { [weak self] phase, pts in self?.handleTouch(phase, pts) }
 
         eraserRing.isUserInteractionEnabled = false
@@ -175,6 +176,7 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
             if tool == .pen {
                 beginStroke()
                 addPoint(at: last)
+                current?.flush()
             } else {
                 erasing = true
                 eraseRemoved = []
@@ -187,6 +189,7 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
             touchLocation = last
             if current != nil {
                 pts.forEach { addPoint(at: $0) }
+                current?.flush()
             } else if erasing {
                 moveRing(to: last)
                 pts.forEach { erase(at: $0) }
@@ -326,8 +329,9 @@ final class PaintController: NSObject, ObservableObject, ARSessionDelegate, ARSC
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
         // 指を止めたままスマホを動かしても描ける／消せる
         guard let loc = touchLocation else { return }
-        if current != nil {
+        if let stroke = current {
             addPoint(at: loc)
+            stroke.flush()
         } else if erasing {
             erase(at: loc)
         }

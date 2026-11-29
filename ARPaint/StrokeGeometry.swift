@@ -59,21 +59,36 @@ struct Frames {
     var n: [V3] = []
     var b: [V3] = []
 
+    init() {}
+
     init(points: [V3], firstView: V3?) {
+        update(points: points, firstView: firstView, from: 0)
+    }
+
+    /// start 以降だけ計算し直す（それより前の向きはそのまま使う）
+    mutating func update(points: [V3], firstView: V3?, from start: Int) {
         let c = points.count
-        guard c > 0 else { return }
-        t.reserveCapacity(c); n.reserveCapacity(c); b.reserveCapacity(c)
+        var s = max(0, min(start, t.count))
+        if s <= 1 { s = 0 }
+        t.removeSubrange(s...); n.removeSubrange(s...); b.removeSubrange(s...)
+        guard c > s else { return }
 
         var prevT = V3(0, 0, 1)
-        if c >= 2 { prevT = safeNormalize(points[1] - points[0], prevT) }
-        var nrm = perpendicular(to: prevT)
-        if let v = firstView {
-            // 最初は画面に向くように
-            let c0 = simd_cross(prevT, v)
-            if simd_length(c0) > 1e-4 { nrm = simd_normalize(c0) }
+        var nrm: V3
+        if s == 0 {
+            if c >= 2 { prevT = safeNormalize(points[1] - points[0], prevT) }
+            nrm = perpendicular(to: prevT)
+            if let v = firstView {
+                // 最初は画面に向くように
+                let c0 = simd_cross(prevT, v)
+                if simd_length(c0) > 1e-4 { nrm = simd_normalize(c0) }
+            }
+        } else {
+            prevT = t[s - 1]
+            nrm = n[s - 1]
         }
 
-        for i in 0..<c {
+        for i in s..<c {
             let raw: V3
             if c == 1 { raw = prevT }
             else if i == 0 { raw = points[1] - points[0] }
@@ -182,6 +197,7 @@ enum BrushMaterials {
     static func make(_ brush: Brush, _ c: UIColor) -> [SCNMaterial] {
         switch brush {
         case .brush: return [pbr(c, 0.35, 0.05)]
+        case .metallic: return [pbr(c, 0.12, 1.0)]
         case .calligraphyBrush: return [pbr(c, 0.5, 0)]
         case .airbrush: return [flat(c, 0.8, depthWrite: false)]
         case .marker: return [flat(c, 0.85, depthWrite: false)]
@@ -237,7 +253,9 @@ final class Stroke {
     private let materials: [SCNMaterial]
     private var chunkStarts: [Int] = []
     private var chunkNodes: [SCNNode] = []
-    private static let chunkSize = 90
+    private static let chunkSize = 48
+    private var frameCache = Frames()
+    private var dirtyFrom: Int?
 
     var lastPoint: V3? { points.last }
 
@@ -264,17 +282,28 @@ final class Stroke {
         rebuildAll()
     }
 
+    /// 点を追加するだけ（形の作り直しは flush でまとめて行う）
     func add(_ p: V3, view: V3) {
         points.append(p)
         views.append(safeNormalize(view, V3(0, 0, -1)))
+        if dirtyFrom == nil { dirtyFrom = max(0, points.count - 2) }
         if chunkStarts.isEmpty {
             chunkStarts = [0]
             chunkNodes = [makeChunkNode()]
         } else if points.count - chunkStarts[chunkStarts.count - 1] > Stroke.chunkSize + 1 {
+            // 前のチャンクを新しい点まで含めて確定してから、次のチャンクへ
+            refreshFrames()
+            rebuildChunk(chunkStarts.count - 1, frames: frameCache)
             chunkStarts.append(points.count - 2)
             chunkNodes.append(makeChunkNode())
         }
-        rebuildChunk(chunkStarts.count - 1, frames: frames())
+    }
+
+    /// 追加された点を反映する（1コマに1回）
+    func flush() {
+        guard dirtyFrom != nil, !chunkStarts.isEmpty else { return }
+        refreshFrames()
+        rebuildChunk(chunkStarts.count - 1, frames: frameCache)
     }
 
     func finish() {
@@ -290,13 +319,16 @@ final class Stroke {
         return c
     }
 
-    private func frames() -> Frames {
-        Frames(points: points, firstView: views.first)
+    private func refreshFrames() {
+        guard let from = dirtyFrom else { return }
+        frameCache.update(points: points, firstView: views.first, from: from)
+        dirtyFrom = nil
     }
 
     private func rebuildAll() {
-        let f = frames()
-        for i in chunkStarts.indices { rebuildChunk(i, frames: f) }
+        dirtyFrom = 0
+        refreshFrames()
+        for i in chunkStarts.indices { rebuildChunk(i, frames: frameCache) }
     }
 
     private func rebuildChunk(_ ci: Int, frames f: Frames) {
@@ -374,6 +406,11 @@ final class Stroke {
         case .brush:
             var m = Mesh()
             m.addTube(pts, f, range, sides: 10, radius: { r * taper($0, 0.2) })
+            emit(m, 0)
+
+        case .metallic:
+            var m = Mesh()
+            m.addTube(pts, f, range, sides: 14, radius: { r * taper($0, 0.6, 4) })
             emit(m, 0)
 
         case .calligraphyBrush:

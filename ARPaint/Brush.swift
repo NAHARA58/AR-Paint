@@ -2,6 +2,7 @@ import SwiftUI
 
 enum Brush: String, CaseIterable, Identifiable {
     case brush
+    case metallic
     case calligraphyBrush
     case airbrush
     case marker
@@ -16,6 +17,7 @@ enum Brush: String, CaseIterable, Identifiable {
     var name: String {
         switch self {
         case .brush: return "ブラシ"
+        case .metallic: return "メタリック"
         case .calligraphyBrush: return "カリグラフィ ブラシ"
         case .airbrush: return "エアブラシ"
         case .marker: return "マーカー"
@@ -58,6 +60,10 @@ struct BrushPreview: View {
             switch brush {
             case .brush:
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+            case .metallic:
+                ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 6, lineCap: .round))
+                ctx.stroke(path.offsetBy(dx: 0, dy: 1.6), with: .color(Color.black.opacity(0.35)), style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                ctx.stroke(path.offsetBy(dx: 0, dy: -1.4), with: .color(Color.white.opacity(0.85)), style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
             case .calligraphyBrush:
                 for d in -4...4 {
                     let o = CGFloat(d) * 0.55
