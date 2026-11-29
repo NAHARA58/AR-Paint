@@ -41,7 +41,17 @@ struct ContentView: View {
             VStack(spacing: 12) {
                 topBar
                 if paint.isRecording {
-                    EmptyView()
+                    HStack(spacing: 6) {
+                        Circle().fill(Color.white).frame(width: 8, height: 8)
+                        Text(String(format: "%d:%02d", paint.recordingSeconds / 60, paint.recordingSeconds % 60))
+                            .font(.subheadline.monospacedDigit().weight(.semibold))
+                            .fixedSize()
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Color.red.opacity(0.85), in: Capsule())
+                    .allowsHitTesting(false)
                 } else if let msg = paint.trackingMessage {
                     pill(msg, icon: "viewfinder")
                 } else if paint.editMode {
@@ -98,17 +108,6 @@ struct ContentView: View {
             circleButton("arrow.uturn.forward", disabled: !paint.canRedo) { paint.redo() }
             circleButton("trash", disabled: !paint.hasStrokes) { confirmClear = true }
             Spacer()
-            if paint.isRecording {
-                Label(String(format: "%d:%02d", paint.recordingSeconds / 60, paint.recordingSeconds % 60),
-                      systemImage: "record.circle")
-                    .font(.subheadline.monospacedDigit().weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.red.opacity(0.85), in: Capsule())
-                    .allowsHitTesting(false)
-                Spacer()
-            }
             guideButton
             recordButton
             circleButton("camera.fill") { paint.saveSnapshot() }

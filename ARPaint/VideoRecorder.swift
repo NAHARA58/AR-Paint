@@ -84,7 +84,7 @@ final class VideoRecorder {
 
         renderer = SCNRenderer(device: device, options: nil)
         renderer.scene = scene
-        renderer.usesReverseZ = false
+        renderer.usesReverseZ = true
         renderer.autoenablesDefaultLighting = true
     }
 
@@ -118,7 +118,8 @@ final class VideoRecorder {
         pass.colorAttachments[0].storeAction = .store
         pass.depthAttachment.texture = depthTexture
         pass.depthAttachment.loadAction = .clear
-        pass.depthAttachment.clearDepth = 1
+        // SceneKit は奥行きを逆向き（手前が1、奥が0）で扱うので 0 でクリアする
+        pass.depthAttachment.clearDepth = 0
         pass.depthAttachment.storeAction = .dontCare
 
         renderer.pointOfView = pov
