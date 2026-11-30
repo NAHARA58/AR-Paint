@@ -110,18 +110,18 @@ private struct CameraRay {
 
 final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGestureRecognizerDelegate {
     // MARK: 設定（メインスレッド）
-    @Published var tool: Tool = .pen { didSet { if tool != oldValue { enqueue(.cancelShape) } } }
+    @Published var tool: Tool = .pen { didSet { if tool != oldValue { enqueue(.finishShape) } } }
     /// 調整モード（直線・曲線をあとから動かす）
     @Published var editMode = false {
         didSet {
             guard editMode != oldValue else { return }
-            enqueue(.cancelShape)
+            enqueue(.finishShape)
             enqueue(.setEditMode(editMode))
             pinch.isEnabled = editMode
             twist.isEnabled = editMode
         }
     }
-    @Published var drawMode: DrawMode = .free { didSet { if drawMode != oldValue { enqueue(.cancelShape) } } }
+    @Published var drawMode: DrawMode = .free { didSet { if drawMode != oldValue { enqueue(.finishShape) } } }
     /// 曲線の曲がり具合（度）
     @Published var bend: Double = 30 { didSet { enqueue(.setBend(Float(bend))) } }
     @Published var brush: Brush = .brush
@@ -178,6 +178,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         case setBend(Float)
         case confirmShape
         case cancelShape
+        /// 曲線を調整中なら確定、始点だけなら取り消す（他のボタンを触ったとき）
+        case finishShape
         case setEditMode(Bool)
         case editBegin(CGPoint)
         case pinchBegin
@@ -494,11 +496,12 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             case .pinchEnd:
                 if case .pinch = drag?.kind, commitDrag() { changed = true }
             case .undo:
-                cancelShapeState()
+                // 調整中の曲線は確定してから戻す（＝その曲線が取り消され、1つ進むで戻せる）
+                finishPendingShape()
                 undoLast()
                 changed = true
             case .redo:
-                cancelShapeState()
+                finishPendingShape()
                 redoLast()
                 changed = true
             case .clear:
@@ -520,6 +523,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 if commitCurve() { changed = true }
             case .cancelShape:
                 cancelShapeState()
+            case .finishShape:
+                finishPendingShape()
+                changed = true
             }
         }
 
@@ -724,6 +730,15 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         recordAdd(st)
         publishShapeStage()
         return true
+    }
+
+    /// 調整中の曲線があれば確定し、始点だけのときは取り消す
+    private func finishPendingShape() {
+        if shape?.end != nil {
+            _ = commitCurve()
+        } else {
+            cancelShapeState()
+        }
     }
 
     private func cancelShapeState() {
