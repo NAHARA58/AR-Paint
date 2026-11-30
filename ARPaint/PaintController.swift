@@ -829,7 +829,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 let a0 = Float(atan2(p.y - sc.y, p.x - sc.x))
                 drag = DragState(kind: .rotate(c, ray.forward, a0), original: sel, start: sel.shapeParams,
                                  grab: c, preview: nil)
-                return
+                return false
             }
         }
 
@@ -838,7 +838,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             for (i, h) in handlePoints(for: sel).enumerated() {
                 if let q = ray.screen(h), hypot(q.x - p.x, q.y - p.y) < 30 {
                     drag = DragState(kind: .handle(i), original: sel, start: sel.shapeParams, grab: h, preview: nil)
-                    return
+                    return false
                 }
             }
             // 線そのものをつかんだら全体を動かす
@@ -846,7 +846,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 let ref = sel.shapeParams?.mid ?? sel.points[sel.points.count / 2]
                 let grab = ray.point(at: p, depth: ray.depth(of: ref))
                 drag = DragState(kind: .body, original: sel, start: sel.shapeParams, grab: grab, preview: nil)
-                return
+                return false
             }
         }
 
@@ -863,6 +863,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             // 指を離したとき（タップ）に外す
             pendingDeselect = true
         }
+        return false
     }
 
     // MARK: 2本指で拡大・縮小（描画スレッド）
