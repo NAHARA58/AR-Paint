@@ -316,10 +316,11 @@ struct ContentView: View {
                     .fill(paint.rainbow
                           ? AnyShapeStyle(AngularGradient(colors: rainbowColors, center: .center))
                           : AnyShapeStyle(paint.color))
-                    .frame(width: CGFloat(4 + paint.radius * 1400),
-                           height: CGFloat(4 + paint.radius * 1400))
-                    .frame(width: 44, height: 34)
-                Slider(value: $paint.radius, in: 0.0015...0.02)
+                    // 上限を2倍にしたので、見本の丸は枠に収まるよう控えめに拡大
+                    .frame(width: CGFloat(4 + paint.radius * 900),
+                           height: CGFloat(4 + paint.radius * 900))
+                    .frame(width: 44, height: 40)
+                Slider(value: $paint.radius, in: 0.0015...0.04)
                 Text("太さ")
                     .font(.caption)
                     .foregroundStyle(.secondary)
