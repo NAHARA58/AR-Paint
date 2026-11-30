@@ -268,6 +268,11 @@ enum BrushMaterials {
                 let glow = flat(w, 0.35, depthWrite: false)
                 glow.blendMode = .add
                 return [flat(w, 1, depthWrite: true), glow]
+            case .voxel:
+                // ブロック（ランダム）：虹色の上でも3段階の明るさの違いが見えるように
+                return [lambert(UIColor(white: 0.76, alpha: 1)),
+                        lambert(UIColor(white: 0.88, alpha: 1)),
+                        lambert(UIColor(white: 1.0, alpha: 1))]
             case .brush, .calligraphyBrush, .ribbon, .dots, .pencil:
                 // 陰影つきのブラシは虹色が暗く見えるので、陰影を少し残して明るくする
                 let ms = make(brush, w)
