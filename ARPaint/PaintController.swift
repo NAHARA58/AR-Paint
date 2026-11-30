@@ -242,6 +242,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var frozenHandles: (rotate: V3, pitch: V3, tilt: V3)?
     private var pitchNode: SCNNode?
     private var pasteNode: SCNNode?
+    /// 指で押している操作アイコン（グレーにする）
+    private var pressedIcon: SCNNode?
+    /// 指を離したときに行う操作
+    private enum IconAction { case copy, paste, delete }
+    private var pendingIconAction: IconAction?
     private var bendDegrees: Float = 30
     private var current: Stroke?
     private var penSettings: PenSettings?
@@ -494,6 +499,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 if current != nil { endStroke(); changed = true }
                 if erasing { finishErase(); changed = true }
                 if pendingDeselect { selected = nil; pendingDeselect = false }
+                if let act = pendingIconAction {
+                    pendingIconAction = nil
+                    pressedIcon = nil
+                    if performIconAction(act, ray: ray) { changed = true }
+                }
                 // 2本指の操作中は、1本目の指が離れても確定しない（pinchEnd で確定）
                 if let d = drag {
                     if case .pinch = d.kind {} else if commitDrag() { changed = true }
@@ -828,27 +838,23 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     @discardableResult
     private func editBegin(at p: CGPoint, ray: CameraRay?) -> Bool {
         pendingDeselect = false
+        pendingIconAction = nil
+        pressedIcon = nil
         guard editing, let ray else { return false }
 
         // ゴミ箱をタップしたら、選んでいる線を削除（1つ戻るで戻せる）
         if let sel = selected, let dh = deleteHandleScreen(for: sel, ray: ray),
            hypot(dh.x - p.x, dh.y - p.y) < 30 {
-            sel.node.removeFromParentNode()
-            strokes.removeAll { $0 === sel }
-            undoStack.append(.erase(removed: [sel], added: []))
-            redoStack.removeAll()
-            selected = nil
-            return true
+            pendingIconAction = .delete
+            pressedIcon = deleteNode
+            return false
         }
 
         // コピーをタップしたか
         if let sel = selected, let cp = copyHandleScreen(for: sel, ray: ray),
            hypot(cp.x - p.x, cp.y - p.y) < 30 {
-            clipboard = (sel, max(0.1, ray.depth(of: center(of: sel))))
-            DispatchQueue.main.async {
-                self.hasClipboard = true
-                self.showToast("コピーしました。ペーストのアイコンで画面の真ん中に貼り付けます")
-            }
+            pendingIconAction = .copy
+            pressedIcon = copyNode
             return false
         }
 
@@ -857,6 +863,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
            hypot(ph.x - p.x, ph.y - p.y) < 30 {
             let c = center(of: sel)
             freezeSideHandles(for: sel, ray: ray)
+            pressedIcon = pitchNode
             drag = DragState(kind: .pitch(c, ray.right, p), original: sel, start: sel.shapeParams,
                              grab: c, preview: nil)
             return false
@@ -867,6 +874,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
            hypot(th.x - p.x, th.y - p.y) < 30 {
             let c = center(of: sel)
             freezeSideHandles(for: sel, ray: ray)
+            pressedIcon = tiltNode
             drag = DragState(kind: .tilt(c, ray.up, ray.right, p), original: sel, start: sel.shapeParams,
                              grab: c, preview: nil)
             return false
@@ -875,7 +883,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         // ペーストをタップしたか（コピーしていないときは何もしない）
         if let sel = selected, let pp = sideHandleScreens(for: sel, ray: ray)?.paste,
            hypot(pp.x - p.x, pp.y - p.y) < 30 {
-            return pasteClipboard(ray: ray)
+            pendingIconAction = .paste
+            pressedIcon = pasteNode
+            return false
         }
 
         // 横回転ハンドルをつかんだか（左右ドラッグでコマのように回る）
@@ -883,6 +893,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
            hypot(rh.x - p.x, rh.y - p.y) < 30 {
             let c = center(of: sel)
             freezeSideHandles(for: sel, ray: ray)
+            pressedIcon = rotateNode
             drag = DragState(kind: .yaw(c, ray.up, p), original: sel, start: sel.shapeParams,
                              grab: c, preview: nil)
             return false
@@ -932,6 +943,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     private func pinchBegin(ray: CameraRay?) {
         pendingDeselect = false
+        pendingIconAction = nil
+        pressedIcon = nil
         cancelDrag()
         gestureScale = 1
         gestureAngle = 0
@@ -1000,6 +1013,30 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     private func copyHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
         sideHandleScreens(for: s, ray: ray)?.copy
+    }
+
+    /// コピー・ペースト・削除（指を離したときに行う）。線が増減したら true
+    private func performIconAction(_ act: IconAction, ray: CameraRay?) -> Bool {
+        guard let sel = selected else { return false }
+        switch act {
+        case .copy:
+            let depth = ray.map { max(0.1, $0.depth(of: center(of: sel))) } ?? 0.35
+            clipboard = (sel, depth)
+            DispatchQueue.main.async {
+                self.hasClipboard = true
+                self.showToast("コピーしました。ペーストのアイコンで画面の真ん中に貼り付けます")
+            }
+            return false
+        case .paste:
+            return pasteClipboard(ray: ray)
+        case .delete:
+            sel.node.removeFromParentNode()
+            strokes.removeAll { $0 === sel }
+            undoStack.append(.erase(removed: [sel], added: []))
+            redoStack.removeAll()
+            selected = nil
+            return true
+        }
     }
 
     /// コピーした線を、画面の真ん中（コピーしたときと同じ奥行き）に貼り付ける
@@ -1146,6 +1183,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         guard let d = drag else { return false }
         drag = nil
         frozenHandles = nil
+        pressedIcon = nil
         guard let st = d.preview else {
             d.original.node.isHidden = false
             return false
@@ -1167,9 +1205,12 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         guard let d = drag else { return }
         drag = nil
         frozenHandles = nil
+        pressedIcon = nil
         d.preview?.node.removeFromParentNode()
         d.original.node.isHidden = false
     }
+
+    private static let pressedGray = UIColor(white: 0.7, alpha: 1)
 
     private static let handleImages: (UIImage, UIImage) = {
         func make(_ fill: UIColor) -> UIImage {
@@ -1407,12 +1448,17 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         }
         if editing, target != nil, let ray, let fz = frozenHandles {
             // 回転中：ハンドルはつかんだ位置のまま
-            place(rotateNode, fz.rotate, ray)
-            place(tiltNode, fz.tilt, ray)
-            place(pitchNode, fz.pitch, ray)
-            showRotate = true
-            showTilt = true
-            showPitch = true
+            // 回転中：つかんでいるアイコンだけ、つかんだ位置のまま表示
+            switch drag?.kind {
+            case .yaw?:
+                place(rotateNode, fz.rotate, ray); showRotate = true
+            case .pitch?:
+                place(pitchNode, fz.pitch, ray); showPitch = true
+            case .tilt?:
+                place(tiltNode, fz.tilt, ray); showTilt = true
+            default:
+                break
+            }
         } else if editing, let t = target, let ray, let rn = rotateNode {
             if case .pinch = drag?.kind {} else if let sp = rotateHandleScreen(for: t, ray: ray) {
                 let world = ray.point(at: sp, depth: max(0.1, ray.depth(of: center(of: t))))
@@ -1449,6 +1495,14 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         tiltNode?.isHidden = !showTilt
         copyNode?.isHidden = !showCopy
         pasteNode?.isHidden = !showCopy
+        // 押しているアイコンはグレー、離したら白
+        for n in [rotateNode, pitchNode, tiltNode, copyNode, pasteNode, deleteNode] {
+            guard let n, let m = n.geometry?.firstMaterial else { continue }
+            let pressed = n === pressedIcon
+            if (m.multiply.contents as? UIColor) != (pressed ? Self.pressedGray : UIColor.white) {
+                m.multiply.contents = pressed ? Self.pressedGray : UIColor.white
+            }
+        }
         pitchNode?.isHidden = !showPitch
         for (i, n) in handleNodes.enumerated() {
             guard i < pts.count, let ray else {
