@@ -210,6 +210,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     }
     private var editing = false
     private var selected: Stroke?
+    private var pendingDeselect = false
     private var drag: DragState?
     private var handleNodes: [SCNNode] = []
     private var bendDegrees: Float = 30
@@ -430,6 +431,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
                 heldLocation = nil
                 if current != nil { endStroke(); changed = true }
                 if erasing { finishErase(); changed = true }
+                if pendingDeselect { selected = nil; pendingDeselect = false }
                 // 2本指の操作中は、1本目の指が離れても確定しない（pinchEnd で確定）
                 if let d = drag {
                     if case .pinch = d.kind {} else if commitDrag() { changed = true }
@@ -742,6 +744,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     }
 
     private func editBegin(at p: CGPoint, ray: CameraRay?) {
+        pendingDeselect = false
         guard editing, let ray else { return }
 
         // 選んでいる線の〇をつかんだか
@@ -767,12 +770,19 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             let d = screenDistance(to: s, from: p, ray: ray)
             if d < 28, d < (best?.1 ?? .infinity) { best = (s, d) }
         }
-        selected = best?.0
+        if let b = best?.0 {
+            selected = b
+        } else {
+            // 何もない所に触れただけでは選択を外さない（2本指の拡大縮小のため）。
+            // 指を離したとき（タップ）に外す
+            pendingDeselect = true
+        }
     }
 
     // MARK: 2本指で拡大・縮小（描画スレッド）
 
     private func pinchBegin() {
+        pendingDeselect = false
         cancelDrag()
         guard editing, let sel = selected, !sel.points.isEmpty else { return }
         var lo = sel.points[0], hi = sel.points[0]
@@ -784,15 +794,18 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     private func applyPinch(_ scale: Float) {
         guard var d = drag, case .pinch(let c) = d.kind else { return }
         let k = max(0.05, min(20, scale))
+        // 長さだけでなく太さも一緒に拡大・縮小する
+        let newRadius = max(0.0005, d.original.radius * k)
         let st: Stroke
         if var sp = d.start {
             sp.a = c + (sp.a - c) * k
             sp.b = c + (sp.b - c) * k
             sp.c = c + (sp.c - c) * k
-            st = d.original.reshaped(sp)
+            st = d.original.reshaped(sp, radius: newRadius)
         } else {
             let o = d.original
-            st = Stroke(fragmentOf: o, points: o.points.map { c + ($0 - c) * k }, views: o.views, hues: o.hues)
+            st = Stroke(fragmentOf: o, points: o.points.map { c + ($0 - c) * k }, views: o.views,
+                        hues: o.hues, radius: newRadius)
         }
         d.original.node.isHidden = true
         d.preview?.node.removeFromParentNode()

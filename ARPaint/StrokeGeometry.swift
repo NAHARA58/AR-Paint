@@ -451,8 +451,8 @@ final class Stroke {
     }
 
     /// 消しゴムで分割された一部から新しい線を作る
-    convenience init(fragmentOf s: Stroke, points: [V3], views: [V3], hues: [Float]) {
-        self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, rainbow: s.rainbow,
+    convenience init(fragmentOf s: Stroke, points: [V3], views: [V3], hues: [Float], radius: Float? = nil) {
+        self.init(brush: s.brush, color: s.color, radius: radius ?? s.radius, nib: s.nib, rainbow: s.rainbow,
                   seed: s.seed, order: s.order)
         self.points = points
         self.views = views
@@ -829,7 +829,8 @@ extension Stroke {
     }
 
     /// 同じ見た目のまま、形だけ変えた線を作る
-    func reshaped(_ sp: ShapeParams) -> Stroke {
-        Stroke.shape(sp, brush: brush, color: color, radius: radius, nib: nib, rainbow: rainbow, order: order)
+    func reshaped(_ sp: ShapeParams, radius newRadius: Float? = nil) -> Stroke {
+        Stroke.shape(sp, brush: brush, color: color, radius: newRadius ?? radius, nib: nib,
+                     rainbow: rainbow, order: order)
     }
 }
