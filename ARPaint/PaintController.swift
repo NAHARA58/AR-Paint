@@ -112,7 +112,14 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     // MARK: 設定（メインスレッド）
     @Published var tool: Tool = .pen { didSet { if tool != oldValue { enqueue(.cancelShape) } } }
     /// 調整モード（直線・曲線をあとから動かす）
-    @Published var editMode = false { didSet { if editMode != oldValue { enqueue(.cancelShape); enqueue(.setEditMode(editMode)) } } }
+    @Published var editMode = false {
+        didSet {
+            guard editMode != oldValue else { return }
+            enqueue(.cancelShape)
+            enqueue(.setEditMode(editMode))
+            pinch.isEnabled = editMode
+        }
+    }
     @Published var drawMode: DrawMode = .free { didSet { if drawMode != oldValue { enqueue(.cancelShape) } } }
     /// 曲線の曲がり具合（度）
     @Published var bend: Double = 30 { didSet { enqueue(.setBend(Float(bend))) } }
@@ -143,6 +150,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
 
     let sceneView = PaintSceneView(frame: .zero)
     private let eraserRing = UIView()
+    private let pinch = UIPinchGestureRecognizer()
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
     // MARK: メイン → 描画スレッドへの受け渡し
@@ -169,6 +177,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         case cancelShape
         case setEditMode(Bool)
         case editBegin(CGPoint)
+        case pinchBegin
+        case pinchScale(Float)
+        case pinchEnd
     }
 
     private let lock = NSLock()
@@ -188,7 +199,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     private var shape: ShapeState?
 
     // 調整モード
-    private enum DragKind { case handle(Int), body }
+    private enum DragKind { case handle(Int), body, pinch(V3) }
     private struct DragState {
         let kind: DragKind
         let original: Stroke
@@ -219,6 +230,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         sceneView.antialiasingMode = .multisampling2X
         sceneView.preferredFramesPerSecond = 60
         sceneView.onTouch = { [weak self] phase, pts in self?.handleTouch(phase, pts) }
+        pinch.addTarget(self, action: #selector(handlePinch(_:)))
+        pinch.isEnabled = false
+        sceneView.addGestureRecognizer(pinch)
         sceneView.onLayout = { [weak self] size in
             guard let self else { return }
             self.lock.lock(); self.viewportSize = size; self.lock.unlock()
@@ -358,6 +372,15 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         }
     }
 
+    @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
+        switch g.state {
+        case .began: enqueue(.pinchBegin)
+        case .changed: enqueue(.pinchScale(Float(g.scale)))
+        case .ended, .cancelled, .failed: enqueue(.pinchEnd)
+        default: break
+        }
+    }
+
     private func moveRing(to p: CGPoint) {
         let s = CGFloat(eraserSize)
         eraserRing.frame = CGRect(x: p.x - s, y: p.y - s, width: s * 2, height: s * 2)
@@ -407,13 +430,22 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
                 heldLocation = nil
                 if current != nil { endStroke(); changed = true }
                 if erasing { finishErase(); changed = true }
-                if drag != nil { if commitDrag() { changed = true } }
+                // 2本指の操作中は、1本目の指が離れても確定しない（pinchEnd で確定）
+                if let d = drag {
+                    if case .pinch = d.kind {} else if commitDrag() { changed = true }
+                }
             case .setEditMode(let on):
                 editing = on
                 if !on { cancelDrag(); selected = nil }
             case .editBegin(let p):
                 heldLocation = nil
                 editBegin(at: p, ray: ray)
+            case .pinchBegin:
+                pinchBegin()
+            case .pinchScale(let k):
+                applyPinch(k)
+            case .pinchEnd:
+                if case .pinch = drag?.kind, commitDrag() { changed = true }
             case .undo:
                 cancelShapeState()
                 undoLast()
@@ -738,6 +770,37 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         selected = best?.0
     }
 
+    // MARK: 2本指で拡大・縮小（描画スレッド）
+
+    private func pinchBegin() {
+        cancelDrag()
+        guard editing, let sel = selected, !sel.points.isEmpty else { return }
+        var lo = sel.points[0], hi = sel.points[0]
+        for p in sel.points { lo = simd_min(lo, p); hi = simd_max(hi, p) }
+        let center = (lo + hi) * 0.5
+        drag = DragState(kind: .pinch(center), original: sel, start: sel.shapeParams, grab: center, preview: nil)
+    }
+
+    private func applyPinch(_ scale: Float) {
+        guard var d = drag, case .pinch(let c) = d.kind else { return }
+        let k = max(0.05, min(20, scale))
+        let st: Stroke
+        if var sp = d.start {
+            sp.a = c + (sp.a - c) * k
+            sp.b = c + (sp.b - c) * k
+            sp.c = c + (sp.c - c) * k
+            st = d.original.reshaped(sp)
+        } else {
+            let o = d.original
+            st = Stroke(fragmentOf: o, points: o.points.map { c + ($0 - c) * k }, views: o.views, hues: o.hues)
+        }
+        d.original.node.isHidden = true
+        d.preview?.node.removeFromParentNode()
+        sceneView.scene.rootNode.addChildNode(st.node)
+        d.preview = st
+        drag = d
+    }
+
     private func updateDrag(to p: CGPoint, ray: CameraRay?) {
         guard var d = drag, let ray else { return }
         let target = ray.point(at: p, depth: ray.depth(of: d.grab))
@@ -760,6 +823,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             case .body:
                 let delta = target - d.grab
                 sp.a += delta; sp.b += delta; sp.c += delta
+            case .pinch:
+                return
             }
             st = d.original.reshaped(sp)
         } else {
@@ -778,6 +843,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             case .body:
                 let delta = target - d.grab
                 newPts = pts.map { $0 + delta }
+            case .pinch:
+                return
             }
             st = Stroke(fragmentOf: d.original, points: newPts, views: d.original.views,
                         hues: d.original.hues)

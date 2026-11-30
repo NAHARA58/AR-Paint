@@ -260,7 +260,8 @@ enum BrushMaterials {
             // 色は頂点カラーで付けるので、材質は白で作る
             let w = UIColor.white
             switch brush {
-            case .metallic, .voxelMetal: return [metal(UIColor(white: 0.85, alpha: 1), rainbow: true)]
+            // 金属は映り込みが色を消してしまうので、色相ごとの金属材質を使い分ける
+            case .metallic, .voxelMetal: return rainbowMetal
             case .neon:
                 let glow = flat(w, 0.35, depthWrite: false)
                 glow.blendMode = .add
@@ -289,6 +290,12 @@ enum BrushMaterials {
                     lambert(c.blended(with: .black, amount: 0.12)),
                     lambert(c.blended(with: .white, amount: 0.12))]
         }
+    }
+
+    /// レインボーの金属用：色相を細かく分けた金属材質（全部の線で使い回す）
+    static let bandCount = 24
+    private static let rainbowMetal: [SCNMaterial] = (0..<bandCount).map { i in
+        metal(UIColor(hue: CGFloat(i) / CGFloat(bandCount), saturation: 0.95, brightness: 1, alpha: 1))
     }
 
     private static func pbr(_ c: UIColor, _ rough: CGFloat, _ metal: CGFloat) -> SCNMaterial {
@@ -577,6 +584,14 @@ final class Stroke {
         }
     }
 
+    /// レインボーの金属用：点 i の色相がどの色の材質にあたるか
+    private func hueBand(_ i: Int) -> Int {
+        let n = materials.count
+        guard n > 1, i < hues.count else { return 0 }
+        let h = hues[i] - floor(hues[i])
+        return min(n - 1, Int(h * Float(n)))
+    }
+
     private func buildVoxels(own: Range<Int>) -> [(SCNGeometry, Int)] {
         updateVoxels()
         let s = voxelSize
@@ -584,8 +599,11 @@ final class Stroke {
         var ms = [Mesh](repeating: Mesh(), count: kinds)
         for (k, owner) in zip(voxelKeys, voxelOwner) where own.contains(owner) && !hiddenVoxels.contains(k) {
             let center = (V3(Float(k.x), Float(k.y), Float(k.z)) + 0.5) * s
-            let shade = Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * Float(kinds)) % kinds
-            let tint: V3? = rainbow && owner < hues.count ? Rainbow.color(hues[owner]) : nil
+            let metalRainbow = rainbow && brush == .voxelMetal && kinds > 1
+            let shade = metalRainbow
+                ? hueBand(owner)
+                : Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * Float(kinds)) % kinds
+            let tint: V3? = !metalRainbow && rainbow && owner < hues.count ? Rainbow.color(hues[owner]) : nil
             ms[shade].addCube(center, s * 0.5, color: tint)
         }
         var out: [(SCNGeometry, Int)] = []
@@ -697,9 +715,23 @@ final class Stroke {
             emit(m, 0)
 
         case .metallic:
-            var m = mesh()
-            m.addTube(pts, f, range, sides: 14, radius: { r * taper($0, 0.6, 4) })
-            emit(m, 0)
+            if rainbow && materials.count > 1 {
+                // 色相が同じ区間ごとに、その色の金属でつなげて描く
+                var ms = [Mesh](repeating: Mesh(), count: materials.count)
+                var runStart = range.lowerBound
+                while runStart < range.upperBound - 1 {
+                    let b = hueBand(runStart)
+                    var end = runStart + 1
+                    while end < range.upperBound - 1 && hueBand(end) == b { end += 1 }
+                    ms[b].addTube(pts, f, runStart..<(end + 1), sides: 14, radius: { r * taper($0, 0.6, 4) })
+                    runStart = end
+                }
+                for (bi, m) in ms.enumerated() { emit(m, bi) }
+            } else {
+                var m = mesh()
+                m.addTube(pts, f, range, sides: 14, radius: { r * taper($0, 0.6, 4) })
+                emit(m, 0)
+            }
 
         case .calligraphyBrush:
             let nibV = nib

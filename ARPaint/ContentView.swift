@@ -183,7 +183,7 @@ struct ContentView: View {
             }
 
             if paint.editMode {
-                Text("線をタップすると〇が出ます。〇をドラッグで伸ばす（直線・曲線は向きや曲がりも変更）、線そのものをドラッグで移動できます。")
+                Text("線をタップすると〇が出ます。〇をドラッグで伸ばす（直線・曲線は向きや曲がりも変更）、線そのものをドラッグで移動、2本指でつまむと拡大・縮小できます。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -370,11 +370,11 @@ struct ContentView: View {
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: icon)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 22, weight: .semibold))
                 .foregroundStyle(selected ? Color.black : Color.white)
-                .frame(width: 40, height: 32)
+                .frame(width: 58, height: 40)
                 .background(selected ? Color.white.opacity(0.9) : Color.white.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
