@@ -109,7 +109,7 @@ struct ContentView: View {
             Button("キャンセル", role: .cancel) {}
         }
         .sheet(isPresented: $showBrushes) {
-            BrushPicker(selected: $paint.brush, color: paint.color)
+            BrushPicker(selected: $paint.brush, color: paint.color, rainbow: paint.rainbow)
         }
     }
 
@@ -486,6 +486,8 @@ struct ContentView: View {
 struct BrushPicker: View {
     @Binding var selected: Brush
     let color: Color
+    /// レインボー選択中は見本も虹色にする
+    var rainbow = false
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -499,8 +501,16 @@ struct BrushPicker: View {
                         Text(b.name)
                             .foregroundStyle(.primary)
                         Spacer()
-                        BrushPreview(brush: b, color: color)
-                            .frame(width: 120, height: 30)
+                        Group {
+                            if rainbow {
+                                LinearGradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple],
+                                               startPoint: .leading, endPoint: .trailing)
+                                    .mask(BrushPreview(brush: b, color: .white))
+                            } else {
+                                BrushPreview(brush: b, color: color)
+                            }
+                        }
+                        .frame(width: 120, height: 30)
                     }
                 }
                 .listRowBackground(b == selected ? Color.accentColor.opacity(0.2) : Color(.secondarySystemGroupedBackground))
