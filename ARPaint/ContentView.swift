@@ -183,7 +183,7 @@ struct ContentView: View {
             }
 
             if paint.editMode {
-                Text("線をタップすると〇が出ます。〇をドラッグで伸ばす（直線・曲線は向きや曲がりも変更）、線そのものをドラッグで移動、2本指でつまむと拡大・縮小できます。")
+                Text("線をタップすると〇が出ます。〇をドラッグで伸ばす（直線・曲線は向きや曲がりも変更）、線そのものをドラッグで移動、2本指でつまむと拡大・縮小、上の↻をドラッグか2本指でひねると回転できます。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)

@@ -108,7 +108,7 @@ private struct CameraRay {
     }
 }
 
-final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
+final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGestureRecognizerDelegate {
     // MARK: 設定（メインスレッド）
     @Published var tool: Tool = .pen { didSet { if tool != oldValue { enqueue(.cancelShape) } } }
     /// 調整モード（直線・曲線をあとから動かす）
@@ -118,6 +118,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             enqueue(.cancelShape)
             enqueue(.setEditMode(editMode))
             pinch.isEnabled = editMode
+            twist.isEnabled = editMode
         }
     }
     @Published var drawMode: DrawMode = .free { didSet { if drawMode != oldValue { enqueue(.cancelShape) } } }
@@ -151,6 +152,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     let sceneView = PaintSceneView(frame: .zero)
     private let eraserRing = UIView()
     private let pinch = UIPinchGestureRecognizer()
+    private let twist = UIRotationGestureRecognizer()
+    private var activeGestures = Set<ObjectIdentifier>()
     private let haptic = UIImpactFeedbackGenerator(style: .light)
 
     // MARK: メイン → 描画スレッドへの受け渡し
@@ -179,6 +182,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         case editBegin(CGPoint)
         case pinchBegin
         case pinchScale(Float)
+        case twist(Float)
         case pinchEnd
     }
 
@@ -199,7 +203,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     private var shape: ShapeState?
 
     // 調整モード
-    private enum DragKind { case handle(Int), body, pinch(V3) }
+    /// rotate: 回転ハンドル（中心・回転軸・つかんだときの画面上の角度）
+    private enum DragKind { case handle(Int), body, pinch(V3), rotate(V3, V3, Float) }
     private struct DragState {
         let kind: DragKind
         let original: Stroke
@@ -211,8 +216,12 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     private var editing = false
     private var selected: Stroke?
     private var pendingDeselect = false
+    private var gestureScale: Float = 1
+    private var gestureAngle: Float = 0
+    private var gestureAxis = V3(0, 0, -1)
     private var drag: DragState?
     private var handleNodes: [SCNNode] = []
+    private var rotateNode: SCNNode?
     private var bendDegrees: Float = 30
     private var current: Stroke?
     private var penSettings: PenSettings?
@@ -233,7 +242,12 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         sceneView.onTouch = { [weak self] phase, pts in self?.handleTouch(phase, pts) }
         pinch.addTarget(self, action: #selector(handlePinch(_:)))
         pinch.isEnabled = false
+        pinch.delegate = self
         sceneView.addGestureRecognizer(pinch)
+        twist.addTarget(self, action: #selector(handleTwist(_:)))
+        twist.isEnabled = false
+        twist.delegate = self
+        sceneView.addGestureRecognizer(twist)
         sceneView.onLayout = { [weak self] size in
             guard let self else { return }
             self.lock.lock(); self.viewportSize = size; self.lock.unlock()
@@ -375,11 +389,38 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
 
     @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
         switch g.state {
-        case .began: enqueue(.pinchBegin)
+        case .began: gestureBegan(g)
         case .changed: enqueue(.pinchScale(Float(g.scale)))
-        case .ended, .cancelled, .failed: enqueue(.pinchEnd)
+        case .ended, .cancelled, .failed: gestureEnded(g)
         default: break
         }
+    }
+
+    /// 2本指でひねって回転
+    /// つまむ（拡大縮小）とひねる（回転）を同時に使えるように
+    func gestureRecognizer(_ g: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        (g === pinch && other === twist) || (g === twist && other === pinch)
+    }
+
+    @objc private func handleTwist(_ g: UIRotationGestureRecognizer) {
+        switch g.state {
+        case .began: gestureBegan(g)
+        case .changed: enqueue(.twist(Float(g.rotation)))
+        case .ended, .cancelled, .failed: gestureEnded(g)
+        default: break
+        }
+    }
+
+    // つまむ・ひねるは同時に使えるので、両方終わったときに確定する
+    private func gestureBegan(_ g: UIGestureRecognizer) {
+        if activeGestures.isEmpty { enqueue(.pinchBegin) }
+        activeGestures.insert(ObjectIdentifier(g))
+    }
+
+    private func gestureEnded(_ g: UIGestureRecognizer) {
+        guard activeGestures.remove(ObjectIdentifier(g)) != nil else { return }
+        if activeGestures.isEmpty { enqueue(.pinchEnd) }
     }
 
     private func moveRing(to p: CGPoint) {
@@ -443,9 +484,13 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
                 heldLocation = nil
                 editBegin(at: p, ray: ray)
             case .pinchBegin:
-                pinchBegin()
+                pinchBegin(ray: ray)
             case .pinchScale(let k):
-                applyPinch(k)
+                gestureScale = k
+                applyGesture()
+            case .twist(let a):
+                gestureAngle = a
+                applyGesture()
             case .pinchEnd:
                 if case .pinch = drag?.kind, commitDrag() { changed = true }
             case .undo:
@@ -747,6 +792,18 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         pendingDeselect = false
         guard editing, let ray else { return }
 
+        // 回転ハンドル（↻）をつかんだか
+        if let sel = selected, let rh = rotateHandleScreen(for: sel, ray: ray),
+           hypot(rh.x - p.x, rh.y - p.y) < 30 {
+            let c = center(of: sel)
+            if let sc = ray.screen(c) {
+                let a0 = Float(atan2(p.y - sc.y, p.x - sc.x))
+                drag = DragState(kind: .rotate(c, ray.forward, a0), original: sel, start: sel.shapeParams,
+                                 grab: c, preview: nil)
+                return
+            }
+        }
+
         // 選んでいる線の〇をつかんだか
         if let sel = selected {
             for (i, h) in handlePoints(for: sel).enumerated() {
@@ -781,30 +838,46 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
 
     // MARK: 2本指で拡大・縮小（描画スレッド）
 
-    private func pinchBegin() {
-        pendingDeselect = false
-        cancelDrag()
-        guard editing, let sel = selected, !sel.points.isEmpty else { return }
-        var lo = sel.points[0], hi = sel.points[0]
-        for p in sel.points { lo = simd_min(lo, p); hi = simd_max(hi, p) }
-        let center = (lo + hi) * 0.5
-        drag = DragState(kind: .pinch(center), original: sel, start: sel.shapeParams, grab: center, preview: nil)
+    private func center(of s: Stroke) -> V3 {
+        guard var lo = s.points.first else { return .zero }
+        var hi = lo
+        for p in s.points { lo = simd_min(lo, p); hi = simd_max(hi, p) }
+        return (lo + hi) * 0.5
     }
 
-    private func applyPinch(_ scale: Float) {
-        guard var d = drag, case .pinch(let c) = d.kind else { return }
+    private func pinchBegin(ray: CameraRay?) {
+        pendingDeselect = false
+        cancelDrag()
+        gestureScale = 1
+        gestureAngle = 0
+        gestureAxis = ray?.forward ?? V3(0, 0, -1)
+        guard editing, let sel = selected, !sel.points.isEmpty else { return }
+        let c = center(of: sel)
+        drag = DragState(kind: .pinch(c), original: sel, start: sel.shapeParams, grab: c, preview: nil)
+    }
+
+    private func applyGesture() {
+        guard let d = drag, case .pinch(let c) = d.kind else { return }
+        applyTransform(center: c, scale: gestureScale, angle: gestureAngle, axis: gestureAxis)
+    }
+
+    /// 線全体を中心まわりに回転・拡大縮小したものを作って表示する（太さも一緒に拡大縮小）
+    private func applyTransform(center c: V3, scale: Float, angle: Float, axis: V3) {
+        guard var d = drag else { return }
         let k = max(0.05, min(20, scale))
-        // 長さだけでなく太さも一緒に拡大・縮小する
+        let rot = simd_quatf(angle: angle, axis: safeNormalize(axis, V3(0, 0, -1)))
+        func tf(_ p: V3) -> V3 { c + rot.act(p - c) * k }
         let newRadius = max(0.0005, d.original.radius * k)
         let st: Stroke
         if var sp = d.start {
-            sp.a = c + (sp.a - c) * k
-            sp.b = c + (sp.b - c) * k
-            sp.c = c + (sp.c - c) * k
+            sp.a = tf(sp.a)
+            sp.b = tf(sp.b)
+            sp.c = tf(sp.c)
+            sp.origin = c + rot.act(sp.origin - c)
             st = d.original.reshaped(sp, radius: newRadius)
         } else {
             let o = d.original
-            st = Stroke(fragmentOf: o, points: o.points.map { c + ($0 - c) * k }, views: o.views,
+            st = Stroke(fragmentOf: o, points: o.points.map(tf), views: o.views.map { rot.act($0) },
                         hues: o.hues, radius: newRadius)
         }
         d.original.node.isHidden = true
@@ -814,8 +887,31 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         drag = d
     }
 
+    /// 回転ハンドル（↻）の画面上の位置：線の上側、少し離れた所
+    private func rotateHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
+        let pts = s.points
+        guard !pts.isEmpty else { return nil }
+        let step = max(1, pts.count / 200)
+        var minY = CGFloat.infinity, minX = CGFloat.infinity, maxX = -CGFloat.infinity
+        var i = 0
+        while i < pts.count {
+            if let q = ray.screen(pts[i]) {
+                minY = min(minY, q.y); minX = min(minX, q.x); maxX = max(maxX, q.x)
+            }
+            i += step
+        }
+        guard minY.isFinite else { return nil }
+        return CGPoint(x: (minX + maxX) / 2, y: max(70, minY - 48))
+    }
+
     private func updateDrag(to p: CGPoint, ray: CameraRay?) {
         guard var d = drag, let ray else { return }
+        if case .rotate(let c, let axis, let a0) = d.kind {
+            guard let sc = ray.screen(c) else { return }
+            let a = Float(atan2(p.y - sc.y, p.x - sc.x))
+            applyTransform(center: c, scale: 1, angle: a - a0, axis: axis)
+            return
+        }
         let target = ray.point(at: p, depth: ray.depth(of: d.grab))
         let st: Stroke
 
@@ -836,7 +932,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             case .body:
                 let delta = target - d.grab
                 sp.a += delta; sp.b += delta; sp.c += delta
-            case .pinch:
+            case .pinch, .rotate:
                 return
             }
             st = d.original.reshaped(sp)
@@ -856,7 +952,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
             case .body:
                 let delta = target - d.grab
                 newPts = pts.map { $0 + delta }
-            case .pinch:
+            case .pinch, .rotate:
                 return
             }
             st = Stroke(fragmentOf: d.original, points: newPts, views: d.original.views,
@@ -913,11 +1009,31 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
         return (make(.white), make(UIColor(red: 1, green: 0.85, blue: 0.1, alpha: 1)))
     }()
 
-    private func makeHandleNode(yellow: Bool) -> SCNNode {
+    /// 回転ハンドル（白い丸に ↻）
+    private static let rotateImage: UIImage = {
+        let size = CGSize(width: 64, height: 64)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let r = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)
+            let path = UIBezierPath(ovalIn: r)
+            UIColor.white.setFill(); path.fill()
+            UIColor(white: 0.35, alpha: 1).setStroke()
+            path.lineWidth = 5
+            path.stroke()
+            let cfg = UIImage.SymbolConfiguration(pointSize: 30, weight: .bold)
+            if let sym = UIImage(systemName: "arrow.clockwise", withConfiguration: cfg)?
+                .withTintColor(UIColor(white: 0.3, alpha: 1), renderingMode: .alwaysOriginal) {
+                let s = sym.size
+                sym.draw(in: CGRect(x: (size.width - s.width) / 2, y: (size.height - s.height) / 2,
+                                    width: s.width, height: s.height))
+            }
+        }
+    }()
+
+    private func makeHandleNode(yellow: Bool, rotate: Bool = false) -> SCNNode {
         let plane = SCNPlane(width: 1, height: 1)
         let m = SCNMaterial()
         m.lightingModel = .constant
-        m.diffuse.contents = yellow ? Self.handleImages.1 : Self.handleImages.0
+        m.diffuse.contents = rotate ? Self.rotateImage : (yellow ? Self.handleImages.1 : Self.handleImages.0)
         m.readsFromDepthBuffer = false
         m.writesToDepthBuffer = false
         m.isDoubleSided = true
@@ -933,9 +1049,22 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate {
     private func updateHandles(ray: CameraRay?) {
         if handleNodes.isEmpty {
             handleNodes = [makeHandleNode(yellow: false), makeHandleNode(yellow: false), makeHandleNode(yellow: true)]
+            rotateNode = makeHandleNode(yellow: false, rotate: true)
         }
         let target = drag?.preview ?? selected
         let pts = (editing ? target : nil).map { handlePoints(for: $0) } ?? []
+
+        // 回転ハンドル（つまむ・ひねる操作中は隠す）
+        var showRotate = false
+        if editing, let t = target, let ray, let rn = rotateNode {
+            if case .pinch = drag?.kind {} else if let sp = rotateHandleScreen(for: t, ray: ray) {
+                let world = ray.point(at: sp, depth: max(0.1, ray.depth(of: center(of: t))))
+                rn.simdPosition = world
+                rn.simdScale = V3(repeating: max(0.05, simd_distance(world, ray.origin)) * 0.06)
+                showRotate = true
+            }
+        }
+        rotateNode?.isHidden = !showRotate
         for (i, n) in handleNodes.enumerated() {
             guard i < pts.count, let ray else {
                 n.isHidden = true
