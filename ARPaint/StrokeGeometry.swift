@@ -268,11 +268,16 @@ enum BrushMaterials {
                 let glow = flat(w, 0.35, depthWrite: false)
                 glow.blendMode = .add
                 return [flat(w, 1, depthWrite: true), glow]
-            case .brush, .calligraphyBrush, .ribbon, .dots:
+            case .brush, .calligraphyBrush, .ribbon, .dots, .pencil:
                 // 陰影つきのブラシは虹色が暗く見えるので、陰影を少し残して明るくする
                 let ms = make(brush, w)
                 for m in ms {
                     if brush == .ribbon { m.metalness.contents = 0.15 }
+                    if brush == .pencil {
+                        // 鉛筆は灰色を混ぜて金属っぽくしているので、レインボーでは外す
+                        m.diffuse.contents = w
+                        m.metalness.contents = 0.1
+                    }
                     m.shaderModifiers = [
                         .fragment: "_output.color.rgb = mix(_output.color.rgb, _surface.diffuse.rgb, 0.6);"
                     ]
