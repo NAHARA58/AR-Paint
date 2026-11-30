@@ -3,6 +3,7 @@ import SwiftUI
 enum Brush: String, CaseIterable, Identifiable {
     case brush
     case metallic
+    case sumi
     case calligraphyBrush
     case airbrush
     case marker
@@ -23,6 +24,7 @@ enum Brush: String, CaseIterable, Identifiable {
         switch self {
         case .brush: return "ブラシ"
         case .metallic: return "メタリック"
+        case .sumi: return "毛筆"
         case .calligraphyBrush: return "カリグラフィ ブラシ"
         case .airbrush: return "エアブラシ"
         case .marker: return "マーカー"
@@ -68,6 +70,30 @@ struct BrushPreview: View {
             switch brush {
             case .brush:
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+            case .sumi:
+                // 太く入って細く抜け、終わりがかすれる
+                let steps = 70
+                for i in 0...steps {
+                    let t = CGFloat(i) / CGFloat(steps)
+                    guard t < 0.72 else { break }
+                    let c = point(t)
+                    let w = 6.5 * min(1, sqrt(t / 0.06)) * (1 - 0.55 * t)
+                    ctx.fill(Path(ellipseIn: CGRect(x: c.x - w, y: c.y - w, width: w * 2, height: w * 2)),
+                             with: .color(color))
+                }
+                for k in 0..<5 {
+                    let off = CGFloat(k - 2) * 1.3
+                    let endT = 0.82 + 0.035 * CGFloat((k * 7) % 5)
+                    var tail = Path()
+                    tail.move(to: point(0.62))
+                    for i in 1...20 {
+                        let t = 0.62 + (endT - 0.62) * CGFloat(i) / 20
+                        let c = point(t)
+                        tail.addLine(to: CGPoint(x: c.x, y: c.y + off))
+                    }
+                    ctx.stroke(tail, with: .color(color),
+                               style: StrokeStyle(lineWidth: 1.2, lineCap: .round, dash: k % 2 == 0 ? [] : [6, 2]))
+                }
             case .metallic:
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 6, lineCap: .round))
                 ctx.stroke(path.offsetBy(dx: 0, dy: 1.6), with: .color(Color.black.opacity(0.35)), style: StrokeStyle(lineWidth: 2, lineCap: .round))

@@ -191,14 +191,16 @@ struct Mesh {
     }
 
     mutating func addRibbon(_ pts: [V3], _ f: Frames, _ range: Range<Int>,
-                            cross: (Int) -> V3, halfWidth: (Int) -> Float) {
+                            cross: (Int) -> V3, halfWidth: (Int) -> Float,
+                            offset: ((Int) -> V3)? = nil) {
         guard range.count >= 2 else { return }
         let base = UInt32(pos.count)
         for i in range {
             let c = cross(i)
             let hw = halfWidth(i)
-            pos.append(pts[i] - c * hw)
-            pos.append(pts[i] + c * hw)
+            let center = pts[i] + (offset?(i) ?? V3(repeating: 0))
+            pos.append(center - c * hw)
+            pos.append(center + c * hw)
             let nn = safeNormalize(simd_cross(f.t[i], c), f.n[i])
             nor.append(nn); nor.append(nn)
             if let pc = pointColors { col.append(pc[i]); col.append(pc[i]) }
@@ -272,6 +274,7 @@ enum BrushMaterials {
         switch brush {
         case .brush: return [pbr(c, 0.35, 0.05)]
         case .metallic: return [metal(c)]
+        case .sumi: return [flat(c, 1, depthWrite: true)]
         case .calligraphyBrush: return [pbr(c, 0.5, 0)]
         case .airbrush: return [flat(c, 0.8, depthWrite: false)]
         case .marker: return [flat(c, 0.85, depthWrite: false)]
@@ -847,6 +850,56 @@ final class Stroke {
             var m = mesh()
             m.addRibbon(pts, f, range, cross: facing, halfWidth: { _ in r * 1.6 })
             emit(m, 0, 4)
+
+        case .sumi:
+            // 毛筆：平らな面（陰影なし）。毛の束を何本も並べ、離したときに終わりをかすれさせる
+            var arc = [Float](repeating: 0, count: n)
+            for i in 1..<n { arc[i] = arc[i - 1] + simd_distance(pts[i - 1], pts[i]) }
+            let total = arc[n - 1]
+            func body(_ i: Int) -> Float {
+                let L = arc[i]
+                let entry = 0.2 + 0.8 * sqrt(min(1, L / (r * 3)))      // 太く丸く入る
+                let drain = max(0.4, 1 - L / 0.6)                      // 墨が減って細くなる
+                var w = r * 2.6 * entry * drain * (0.9 + 0.2 * valueNoise(Float(i) * 0.2, seed))
+                if finished, total > 0 {
+                    let rest = (total - L) / max(r * 4, total * 0.3)  // 終わりに向かって細く抜ける
+                    w *= 0.25 + 0.75 * min(1, rest)
+                }
+                return w
+            }
+            let strands = 10
+            let tailStart = finished ? Int(Float(n) * 0.55) : n
+            var m = mesh()
+            for k in 0..<strands {
+                let v = -1 + 2 * (Float(k) + 0.5) / Float(strands)
+                // 端の毛ほど早く終わる（かすれ）
+                let reach = 1 - 0.55 * abs(v) * hash01(k, seed &+ 31)
+                let endIdx = finished ? tailStart + Int(Float(n - tailStart) * reach) : n
+                var runStart: Int?
+                func flush(_ endExclusive: Int) {
+                    if let s0 = runStart, endExclusive - s0 >= 2 {
+                        m.addRibbon(pts, f, s0..<endExclusive, cross: facing,
+                                    halfWidth: { body($0) / Float(strands) * 1.4 },
+                                    offset: { facing($0) * (v * body($0)) })
+                    }
+                    runStart = nil
+                }
+                for i in range {
+                    var draw = i < endIdx
+                    if draw, i > tailStart {
+                        // かすれ：終わりに近いほど途切れやすい
+                        let prog = Float(i - tailStart) / Float(max(1, n - tailStart))
+                        draw = valueNoise(Float(i) * 0.35, seed &+ k &* 13) > 0.35 * prog
+                    }
+                    if draw {
+                        if runStart == nil { runStart = max(range.lowerBound, i - 1) }
+                    } else {
+                        flush(i)
+                    }
+                }
+                flush(range.upperBound)
+            }
+            emit(m, 0)
 
         case .pencil:
             var m = mesh()
