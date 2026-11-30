@@ -608,20 +608,56 @@ final class Stroke {
     private func updateVoxels() {
         let s = voxelSize
 
-        // 直線モードの線：始点と終点のマスから規則正しく並べる
-        if let sp = shapeParams, !sp.isCurve {
+        // 直線・曲線モードの線：形から規則正しく並べ直す
+        if let sp = shapeParams {
             guard voxelDone != points.count || voxelKeys.isEmpty else { return }
             voxelKeys = []
             voxelOwner = []
             voxelSet = []
-            let a = voxelKey(sp.a)
-            let b = Stroke.snapVoxelLine(a, voxelKey(sp.b))
-            let cells = Stroke.voxelLine(a, b)
             let last = max(0, points.count - 1)
-            for (i, c) in cells.enumerated() where voxelSet.insert(c).inserted {
-                let t = cells.count > 1 ? Float(i) / Float(cells.count - 1) : 0
-                voxelKeys.append(c)
-                voxelOwner.append(min(last, Int((t * Float(last)).rounded())))
+            func add(_ c: SIMD3<Int32>, _ t: Float) {
+                if voxelSet.insert(c).inserted {
+                    voxelKeys.append(c)
+                    voxelOwner.append(min(last, Int((max(0, min(1, t)) * Float(last)).rounded())))
+                }
+            }
+            let a = voxelKey(sp.a)
+
+            // 曲線の面がほぼ壁・床・天井と平行なら、その面にそろえて平らにする
+            var fixAxis: Int?
+            let nrm = simd_cross(sp.c - sp.a, sp.b - sp.a)
+            if sp.isCurve, simd_length(nrm) > 1e-9 {
+                let nn = simd_normalize(nrm)
+                let mags = SIMD3<Float>(abs(nn.x), abs(nn.y), abs(nn.z))
+                let m = mags.x >= mags.y && mags.x >= mags.z ? 0 : (mags.y >= mags.z ? 1 : 2)
+                if mags[m] > 0.98 { fixAxis = m }   // 約11°以内
+            }
+
+            if !sp.isCurve || simd_length(nrm) <= 1e-9 {
+                // 直線（または曲がっていない曲線）
+                let b = Stroke.snapVoxelLine(a, voxelKey(sp.b))
+                let cells = Stroke.voxelLine(a, b)
+                for (i, c) in cells.enumerated() {
+                    add(c, cells.count > 1 ? Float(i) / Float(cells.count - 1) : 0)
+                }
+            } else {
+                // 曲線：細かく区切ってマスに置き換え、すき間は面でつながる階段で埋める
+                let approx = simd_length(sp.c - sp.a) + simd_length(sp.b - sp.c)
+                let n = min(20_000, max(8, Int(ceil(approx / (s * 0.25)))))
+                var prev: SIMD3<Int32>?
+                for i in 0...n {
+                    let t = Float(i) / Float(n)
+                    var k = voxelKey(sp.point(t))
+                    if let ax = fixAxis { k[ax] = a[ax] }
+                    if let p = prev {
+                        if p != k {
+                            for c in Stroke.voxelLine(p, k).dropFirst() { add(c, t) }
+                        }
+                    } else {
+                        add(k, t)
+                    }
+                    prev = k
+                }
             }
             voxelDone = points.count
             return
