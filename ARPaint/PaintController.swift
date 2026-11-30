@@ -206,7 +206,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     // 調整モード
     /// rotate: 回転ハンドル（中心・回転軸・つかんだときの画面上の角度）
-    private enum DragKind { case handle(Int), body, pinch(V3), rotate(V3, V3, Float) }
+    /// tilt: 奥行き回転ハンドル（中心・画面の上方向・右方向・つかんだ画面位置）
+    private enum DragKind { case handle(Int), body, pinch(V3), rotate(V3, V3, Float), tilt(V3, V3, V3, CGPoint) }
     private struct DragState {
         let kind: DragKind
         let original: Stroke
@@ -225,6 +226,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var handleNodes: [SCNNode] = []
     private var rotateNode: SCNNode?
     private var deleteNode: SCNNode?
+    private var tiltNode: SCNNode?
+    /// 回転中は ↻ と奥行き回転のハンドルを動かさない（つかんだときの位置で固定）
+    private var frozenHandles: (rotate: V3, tilt: V3)?
     private var bendDegrees: Float = 30
     private var current: Stroke?
     private var penSettings: PenSettings?
@@ -821,12 +825,23 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             return true
         }
 
+        // 奥行き回転ハンドルをつかんだか
+        if let sel = selected, let th = tiltHandleScreen(for: sel, ray: ray),
+           hypot(th.x - p.x, th.y - p.y) < 30 {
+            let c = center(of: sel)
+            freezeSideHandles(for: sel, ray: ray)
+            drag = DragState(kind: .tilt(c, ray.up, ray.right, p), original: sel, start: sel.shapeParams,
+                             grab: c, preview: nil)
+            return false
+        }
+
         // 回転ハンドル（↻）をつかんだか
         if let sel = selected, let rh = rotateHandleScreen(for: sel, ray: ray),
            hypot(rh.x - p.x, rh.y - p.y) < 30 {
             let c = center(of: sel)
             if let sc = ray.screen(c) {
                 let a0 = Float(atan2(p.y - sc.y, p.x - sc.x))
+                freezeSideHandles(for: sel, ray: ray)
                 drag = DragState(kind: .rotate(c, ray.forward, a0), original: sel, start: sel.shapeParams,
                                  grab: c, preview: nil)
                 return false
@@ -888,14 +903,14 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     private func applyGesture() {
         guard let d = drag, case .pinch(let c) = d.kind else { return }
-        applyTransform(center: c, scale: gestureScale, angle: gestureAngle, axis: gestureAxis)
+        let q = simd_quatf(angle: gestureAngle, axis: safeNormalize(gestureAxis, V3(0, 0, -1)))
+        applyTransform(center: c, scale: gestureScale, rotation: q)
     }
 
     /// 線全体を中心まわりに回転・拡大縮小したものを作って表示する（太さも一緒に拡大縮小）
-    private func applyTransform(center c: V3, scale: Float, angle: Float, axis: V3) {
+    private func applyTransform(center c: V3, scale: Float, rotation rot: simd_quatf) {
         guard var d = drag else { return }
         let k = max(0.05, min(20, scale))
-        let rot = simd_quatf(angle: angle, axis: safeNormalize(axis, V3(0, 0, -1)))
         func tf(_ p: V3) -> V3 { c + rot.act(p - c) * k }
         let newRadius = max(0.0005, d.original.radius * k)
         let st: Stroke
@@ -917,19 +932,43 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         drag = d
     }
 
-    /// ゴミ箱の画面上の位置：回転ハンドルの右、丸2個分くらい離れた所
-    /// （画面の右端からはみ出すときは左側）
-    private func deleteHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
-        guard let rh = rotateHandleScreen(for: s, ray: ray) else { return nil }
+    /// 画面上でのハンドルの丸の直径（pt）
+    private func handleDiameter(for s: Stroke, at rh: CGPoint, ray: CameraRay) -> CGFloat {
         let world = ray.point(at: rh, depth: max(0.1, ray.depth(of: center(of: s))))
         let scaleW = max(0.05, simd_distance(world, ray.origin)) * 0.06
-        var diameter: CGFloat = 36
         if let a = ray.screen(world), let b = ray.screen(world + ray.right * (scaleW * 0.81)) {
-            diameter = max(20, hypot(b.x - a.x, b.y - a.y))
+            return max(20, hypot(b.x - a.x, b.y - a.y))
         }
-        let offset = diameter * 2.2
-        let x = rh.x + offset < ray.size.width - diameter * 0.6 ? rh.x + offset : rh.x - offset
-        return CGPoint(x: x, y: rh.y)
+        return 36
+    }
+
+    /// ↻ の右に [奥行き回転][ゴミ箱] を並べる（右にはみ出すときは ↻ の左に同じ並びで）
+    private func sideHandleScreens(for s: Stroke, ray: CameraRay) -> (tilt: CGPoint, delete: CGPoint)? {
+        guard let rh = rotateHandleScreen(for: s, ray: ray) else { return nil }
+        let d = handleDiameter(for: s, at: rh, ray: ray)
+        let near = d * 2.2, far = d * 3.5
+        if rh.x + far < ray.size.width - d * 0.6 {
+            return (CGPoint(x: rh.x + near, y: rh.y), CGPoint(x: rh.x + far, y: rh.y))
+        }
+        return (CGPoint(x: rh.x - far, y: rh.y), CGPoint(x: rh.x - near, y: rh.y))
+    }
+
+    private func deleteHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
+        sideHandleScreens(for: s, ray: ray)?.delete
+    }
+
+    /// 奥行き回転ハンドル：ゴミ箱の左隣
+    private func tiltHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
+        sideHandleScreens(for: s, ray: ray)?.tilt
+    }
+
+    private func freezeSideHandles(for s: Stroke, ray: CameraRay) {
+        let depth = max(0.1, ray.depth(of: center(of: s)))
+        guard let rh = rotateHandleScreen(for: s, ray: ray), let th = tiltHandleScreen(for: s, ray: ray) else {
+            frozenHandles = nil
+            return
+        }
+        frozenHandles = (ray.point(at: rh, depth: depth), ray.point(at: th, depth: depth))
     }
 
     /// 回転ハンドル（↻）の画面上の位置：線の上側、少し離れた所
@@ -954,7 +993,16 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         if case .rotate(let c, let axis, let a0) = d.kind {
             guard let sc = ray.screen(c) else { return }
             let a = Float(atan2(p.y - sc.y, p.x - sc.x))
-            applyTransform(center: c, scale: 1, angle: a - a0, axis: axis)
+            applyTransform(center: c, scale: 1,
+                           rotation: simd_quatf(angle: a - a0, axis: safeNormalize(axis, V3(0, 0, -1))))
+            return
+        }
+        if case .tilt(let c, let up, let right, let p0) = d.kind {
+            // 左右ドラッグ：縦軸まわり（手前が左右へ）、上下ドラッグ：横軸まわり（手前が上下へ）
+            let perPoint: Float = 0.012
+            let yaw = simd_quatf(angle: Float(p.x - p0.x) * perPoint, axis: safeNormalize(up, V3(0, 1, 0)))
+            let pitch = simd_quatf(angle: Float(p.y - p0.y) * perPoint, axis: safeNormalize(right, V3(1, 0, 0)))
+            applyTransform(center: c, scale: 1, rotation: yaw * pitch)
             return
         }
         let target = ray.point(at: p, depth: ray.depth(of: d.grab))
@@ -977,7 +1025,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             case .body:
                 let delta = target - d.grab
                 sp.a += delta; sp.b += delta; sp.c += delta
-            case .pinch, .rotate:
+            case .pinch, .rotate, .tilt:
                 return
             }
             st = d.original.reshaped(sp)
@@ -997,7 +1045,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             case .body:
                 let delta = target - d.grab
                 newPts = pts.map { $0 + delta }
-            case .pinch, .rotate:
+            case .pinch, .rotate, .tilt:
                 return
             }
             st = Stroke(fragmentOf: d.original, points: newPts, views: d.original.views,
@@ -1015,6 +1063,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private func commitDrag() -> Bool {
         guard let d = drag else { return false }
         drag = nil
+        frozenHandles = nil
         guard let st = d.preview else {
             d.original.node.isHidden = false
             return false
@@ -1035,6 +1084,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private func cancelDrag() {
         guard let d = drag else { return }
         drag = nil
+        frozenHandles = nil
         d.preview?.node.removeFromParentNode()
         d.original.node.isHidden = false
     }
@@ -1094,12 +1144,34 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         }
     }()
 
-    private func makeHandleNode(yellow: Bool, rotate: Bool = false, delete: Bool = false) -> SCNNode {
+    /// 奥行き回転ハンドル（白い丸に立体の回転マーク）
+    private static let tiltImage: UIImage = {
+        let size = CGSize(width: 64, height: 64)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let r = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)
+            let path = UIBezierPath(ovalIn: r)
+            UIColor.white.setFill(); path.fill()
+            UIColor(white: 0.35, alpha: 1).setStroke()
+            path.lineWidth = 5
+            path.stroke()
+            let cfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .bold)
+            let sym = UIImage(systemName: "rotate.3d", withConfiguration: cfg)
+                ?? UIImage(systemName: "cube", withConfiguration: cfg)
+            if let sym = sym?.withTintColor(UIColor(white: 0.3, alpha: 1), renderingMode: .alwaysOriginal) {
+                let s = sym.size
+                sym.draw(in: CGRect(x: (size.width - s.width) / 2, y: (size.height - s.height) / 2,
+                                    width: s.width, height: s.height))
+            }
+        }
+    }()
+
+    private func makeHandleNode(yellow: Bool, rotate: Bool = false, delete: Bool = false,
+                                tilt: Bool = false) -> SCNNode {
         let plane = SCNPlane(width: 1, height: 1)
         let m = SCNMaterial()
         m.lightingModel = .constant
-        m.diffuse.contents = delete ? Self.deleteImage
-            : (rotate ? Self.rotateImage : (yellow ? Self.handleImages.1 : Self.handleImages.0))
+        m.diffuse.contents = tilt ? Self.tiltImage : (delete ? Self.deleteImage
+            : (rotate ? Self.rotateImage : (yellow ? Self.handleImages.1 : Self.handleImages.0)))
         m.readsFromDepthBuffer = false
         m.writesToDepthBuffer = false
         m.isDoubleSided = true
@@ -1117,6 +1189,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             handleNodes = [makeHandleNode(yellow: false), makeHandleNode(yellow: false), makeHandleNode(yellow: true)]
             rotateNode = makeHandleNode(yellow: false, rotate: true)
             deleteNode = makeHandleNode(yellow: false, delete: true)
+            tiltNode = makeHandleNode(yellow: false, tilt: true)
         }
         let target = drag?.preview ?? selected
         let pts = (editing ? target : nil).map { handlePoints(for: $0) } ?? []
@@ -1124,7 +1197,18 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         // 回転ハンドル（つまむ・ひねる操作中は隠す）
         var showRotate = false
         var showDelete = false
-        if editing, let t = target, let ray, let rn = rotateNode {
+        var showTilt = false
+        func place(_ n: SCNNode?, _ w: V3, _ ray: CameraRay) {
+            n?.simdPosition = w
+            n?.simdScale = V3(repeating: max(0.05, simd_distance(w, ray.origin)) * 0.06)
+        }
+        if editing, target != nil, let ray, let fz = frozenHandles {
+            // 回転中：ハンドルはつかんだ位置のまま
+            place(rotateNode, fz.rotate, ray)
+            place(tiltNode, fz.tilt, ray)
+            showRotate = true
+            showTilt = true
+        } else if editing, let t = target, let ray, let rn = rotateNode {
             if case .pinch = drag?.kind {} else if let sp = rotateHandleScreen(for: t, ray: ray) {
                 let world = ray.point(at: sp, depth: max(0.1, ray.depth(of: center(of: t))))
                 rn.simdPosition = world
@@ -1137,10 +1221,15 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                     dn.simdScale = V3(repeating: max(0.05, simd_distance(dw, ray.origin)) * 0.06)
                     showDelete = true
                 }
+                if let tp = tiltHandleScreen(for: t, ray: ray) {
+                    place(tiltNode, ray.point(at: tp, depth: max(0.1, ray.depth(of: center(of: t)))), ray)
+                    showTilt = true
+                }
             }
         }
         rotateNode?.isHidden = !showRotate
         deleteNode?.isHidden = !showDelete
+        tiltNode?.isHidden = !showTilt
         for (i, n) in handleNodes.enumerated() {
             guard i < pts.count, let ray else {
                 n.isHidden = true
