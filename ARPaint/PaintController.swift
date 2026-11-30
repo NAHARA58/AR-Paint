@@ -142,6 +142,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     @Published private(set) var shapeStage = 0
     /// コピーした線があるか（ペーストボタンを出す）
     @Published private(set) var hasClipboard = false
+    /// 一時保存した作品があるか
+    @Published private(set) var hasSave = ArtworkStore.hasSave
+    /// 保存した作品を元の場所に戻すため、部屋を認識している途中か
+    @Published private(set) var restoring = false
     @Published private(set) var hasStrokes = false
     @Published private(set) var trackingMessage: String?
     @Published var toast: String?
@@ -189,6 +193,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         case twist(Float)
         case pinchEnd
         case paste
+        case save
+        /// 保存した作品を置く準備（relocalize: 部屋を認識してから元の場所に置く）
+        case beginRestore(SavedArtwork, relocalize: Bool)
+        case restoreInFront
+        case cancelRestore
     }
 
     private let lock = NSLock()
@@ -244,6 +253,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var pasteNode: SCNNode?
     /// 指で押している操作アイコン（グレーにする）
     private var pressedIcon: SCNNode?
+    // 再開待ちの作品（描画スレッド）
+    private var pendingRestore: (art: SavedArtwork, relocalize: Bool)?
+    private var sawRelocalizing = false
+    private var restoreArmTime: CFTimeInterval = 0
     /// 指を離したときに行う操作
     private enum IconAction { case copy, paste, delete }
     private var pendingIconAction: IconAction?
@@ -347,6 +360,41 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 }
             }
         }
+    }
+
+    // MARK: 一時保存・再開（メインスレッド）
+
+    /// 今の作品と部屋の形を保存する
+    func saveArtwork() { enqueue(.save) }
+
+    /// 保存した作品を開く。部屋の形があれば、その部屋を認識したときに元の場所に置く
+    func openSaved() {
+        guard let loaded = ArtworkStore.read() else {
+            showToast("保存した作品が見つかりません")
+            return
+        }
+        let (art, map) = loaded
+        editMode = false
+        enqueue(.clear)
+        let config = makeConfig()
+        config.initialWorldMap = map
+        sceneView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
+        enqueue(.beginRestore(art, relocalize: map != nil))
+        restoring = map != nil
+        if map == nil { showToast("部屋の情報がないので、作品を目の前に置きます") }
+    }
+
+    /// 元の場所が見つからないとき：保存したときの見え方のまま、目の前に置く
+    func placeSavedInFront() {
+        sceneView.session.run(makeConfig(), options: [.resetTracking, .removeExistingAnchors])
+        enqueue(.restoreInFront)
+        restoring = false
+    }
+
+    func cancelRestore() {
+        enqueue(.cancelRestore)
+        sceneView.session.run(makeConfig(), options: [.resetTracking, .removeExistingAnchors])
+        restoring = false
     }
 
     func resetWorld() {
@@ -522,6 +570,17 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             case .twist(let a):
                 gestureAngle = a
                 applyGesture()
+            case .save:
+                saveArtwork(ray: ray)
+            case .beginRestore(let art, let relocalize):
+                pendingRestore = (art, relocalize)
+                sawRelocalizing = false
+                restoreArmTime = CACurrentMediaTime() + 0.6
+            case .restoreInFront:
+                if let pr = pendingRestore { pendingRestore = (pr.art, false) }
+                restoreArmTime = CACurrentMediaTime() + 0.6
+            case .cancelRestore:
+                pendingRestore = nil
             case .paste:
                 if pasteClipboard(ray: ray) { changed = true }
             case .pinchEnd:
@@ -582,6 +641,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         if changed || current?.brush.isVoxel == true || drag?.preview?.brush.isVoxel == true || shape?.preview?.brush.isVoxel == true {
             resolveVoxels()
         }
+        if tryRestore() { changed = true }
+
         if changed { publishFlags() }
     }
 
@@ -1013,6 +1074,80 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     private func copyHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
         sideHandleScreens(for: s, ray: ray)?.copy
+    }
+
+    // MARK: 一時保存・再開（描画スレッド）
+
+    private func saveArtwork(ray: CameraRay?) {
+        let list = strokes.filter { !$0.points.isEmpty }.sorted { $0.order < $1.order }
+        guard !list.isEmpty else {
+            DispatchQueue.main.async { self.showToast("保存する線がありません") }
+            return
+        }
+        let o = ray?.origin ?? V3(repeating: 0)
+        let f = ray?.forward ?? V3(0, 0, -1)
+        let art = SavedArtwork(strokes: list.map { $0.saved() }, camera: [o.x, o.y, o.z, f.x, f.y, f.z])
+        DispatchQueue.main.async {
+            self.showToast("保存しています…")
+            self.sceneView.session.getCurrentWorldMap { map, _ in
+                DispatchQueue.global(qos: .userInitiated).async {
+                    do {
+                        try ArtworkStore.write(art, map: map)
+                        DispatchQueue.main.async {
+                            self.hasSave = true
+                            self.showToast(map != nil
+                                ? "保存しました（再開時に元の場所へ戻せます）"
+                                : "作品を保存しました（部屋の情報が足りないため、再開時は目の前に置きます）")
+                        }
+                    } catch {
+                        DispatchQueue.main.async { self.showToast("保存できませんでした") }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 再開待ちの作品を置けるようになったら置く。置いたら true
+    private func tryRestore() -> Bool {
+        guard let pr = pendingRestore, CACurrentMediaTime() >= restoreArmTime,
+              let frame = sceneView.session.currentFrame else { return false }
+        let state = frame.camera.trackingState
+        if case .limited(.relocalizing) = state { sawRelocalizing = true }
+        guard case .normal = state else { return false }
+        if pr.relocalize && !sawRelocalizing { return false }
+
+        lock.lock(); let size = viewportSize; lock.unlock()
+        var tf: (V3) -> V3 = { $0 }
+        var rot = simd_quatf(angle: 0, axis: V3(0, 1, 0))
+        if !pr.relocalize, let ray = CameraRay(frame: frame, size: size), pr.art.camera.count >= 6 {
+            // 保存したときのカメラから見た位置関係のまま、今のカメラの前に置く（上下の向きは保つ）
+            let c = pr.art.camera
+            let p0 = V3(c[0], c[1], c[2]), f0 = V3(c[3], c[4], c[5])
+            let h0 = atan2(f0.x, f0.z), h1 = atan2(ray.forward.x, ray.forward.z)
+            let q = simd_quatf(angle: h1 - h0, axis: V3(0, 1, 0))
+            let p1 = ray.origin
+            tf = { q.act($0 - p0) + p1 }
+            rot = q
+        }
+
+        var added: [Stroke] = []
+        for s in pr.art.strokes {
+            if let st = Stroke.restored(s, move: tf, turn: rot) {
+                sceneView.scene.rootNode.addChildNode(st.node)
+                added.append(st)
+            }
+        }
+        strokes.append(contentsOf: added)
+        undoStack.removeAll()
+        redoStack.removeAll()
+        selected = nil
+        pendingRestore = nil
+        let msg = pr.relocalize ? "作品を元の場所に戻しました" : "作品を目の前に置きました"
+        DispatchQueue.main.async {
+            self.restoring = false
+            self.showToast(msg)
+        }
+        return true
     }
 
     /// コピー・ペースト・削除（指を離したときに行う）。線が増減したら true

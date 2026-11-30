@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var confirmClear = false
     @State private var panelOpen = true
     @State private var showBrushes = false
+    @State private var confirmOpen = false
     @AppStorage("showGuide") private var showGuide = true
 
     private let palette: [Color] = [
@@ -40,7 +41,22 @@ struct ContentView: View {
 
             VStack(spacing: 12) {
                 topBar
-                if paint.isRecording {
+                if paint.restoring {
+                    // 保存した作品を元の場所に戻すため、部屋を認識している途中
+                    VStack(spacing: 10) {
+                        Label("保存したときの場所を、ゆっくり見回してください", systemImage: "viewfinder")
+                            .font(.subheadline.weight(.medium))
+                        HStack(spacing: 10) {
+                            Button("目の前に置く") { paint.placeSavedInFront() }
+                                .buttonStyle(.borderedProminent)
+                            Button("やめる") { paint.cancelRestore() }
+                                .buttonStyle(.bordered)
+                                .tint(.white)
+                        }
+                    }
+                    .padding(14)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                } else if paint.isRecording {
                     HStack(spacing: 6) {
                         Circle().fill(Color.white).frame(width: 8, height: 8)
                         Text(String(format: "%d:%02d", paint.recordingSeconds / 60, paint.recordingSeconds % 60))
@@ -87,6 +103,11 @@ struct ContentView: View {
             Button("消して位置もリセット", role: .destructive) { paint.resetWorld() }
             Button("キャンセル", role: .cancel) {}
         }
+        .confirmationDialog("今の作品は消えます。保存した作品を開きますか？", isPresented: $confirmOpen,
+                            titleVisibility: .visible) {
+            Button("開く", role: .destructive) { paint.openSaved() }
+            Button("キャンセル", role: .cancel) {}
+        }
         .sheet(isPresented: $showBrushes) {
             BrushPicker(selected: $paint.brush, color: paint.color)
         }
@@ -103,17 +124,43 @@ struct ContentView: View {
     // MARK: 上部ボタン
 
     private var topBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             circleButton("arrow.uturn.backward", disabled: !paint.canUndo) { paint.undo() }
             circleButton("arrow.uturn.forward", disabled: !paint.canRedo) { paint.redo() }
             circleButton("trash", disabled: !paint.hasStrokes) { confirmClear = true }
-            Spacer()
+            Spacer(minLength: 4)
+            saveMenu
             guideButton
             recordButton
             circleButton("camera.fill") { paint.saveSnapshot() }
                 .disabled(paint.isRecording)
                 .opacity(paint.isRecording ? 0.4 : 1)
         }
+    }
+
+    /// 一時保存・再開
+    private var saveMenu: some View {
+        Menu {
+            Button {
+                paint.saveArtwork()
+            } label: {
+                Label("一時保存", systemImage: "square.and.arrow.down")
+            }
+            .disabled(!paint.hasStrokes)
+            Button {
+                if paint.hasStrokes { confirmOpen = true } else { paint.openSaved() }
+            } label: {
+                Label("保存した作品を開く", systemImage: "folder")
+            }
+            .disabled(!paint.hasSave)
+        } label: {
+            Image(systemName: "folder.fill")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .accessibilityLabel("保存・再開")
     }
 
     private var guideButton: some View {
@@ -123,7 +170,7 @@ struct ContentView: View {
             Image(systemName: "perspective")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(showGuide ? Color.black : Color.white)
-                .frame(width: 46, height: 46)
+                .frame(width: 44, height: 44)
                 .background {
                     if showGuide {
                         Circle().fill(Color.white.opacity(0.9))
@@ -142,7 +189,7 @@ struct ContentView: View {
             Image(systemName: paint.isRecording ? "stop.fill" : "video.fill")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(paint.isRecording ? Color.red : Color.white)
-                .frame(width: 46, height: 46)
+                .frame(width: 44, height: 44)
                 .background(.ultraThinMaterial, in: Circle())
         }
         .accessibilityLabel(paint.isRecording ? "録画を止める" : "録画する")
@@ -418,7 +465,7 @@ struct ContentView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
-                .frame(width: 46, height: 46)
+                .frame(width: 44, height: 44)
                 .background(.ultraThinMaterial, in: Circle())
         }
         .foregroundStyle(.white)
