@@ -166,6 +166,12 @@ struct ContentView: View {
                     modeButton("hand.point.up.left.fill", selected: paint.editMode, label: "調整モード") {
                         paint.editMode = true
                     }
+                    if paint.editMode && paint.hasClipboard {
+                        // ペースト：コピーした線を画面の真ん中に貼り付け
+                        modeButton("doc.on.clipboard", selected: false, label: "ペースト") {
+                            paint.paste()
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity)
 
@@ -183,20 +189,10 @@ struct ContentView: View {
             }
 
             if paint.editMode {
-                Text("線をタップすると〇が出ます。〇をドラッグで伸ばす（直線・曲線は向きや曲がりも変更）、線をドラッグで移動、2本指でつまむと拡大・縮小、↻か2本指でひねると回転、立体マークで奥行き方向に回転、コピーマークでコピー、🗑で削除できます。")
+                Text("線をタップすると〇が出ます。〇をドラッグで伸ばす（直線・曲線は向きや曲がりも変更）、線をドラッグで移動、2本指でつまむと拡大・縮小、↻か2本指でひねると回転、↕で手前・奥に倒す、立体マークで自由に回転、コピーマークでコピー（下のペーストで貼り付け）、🗑で削除できます。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                if paint.hasClipboard {
-                    Button {
-                        paint.paste()
-                    } label: {
-                        Label("ペースト（画面の真ん中に貼り付け）", systemImage: "doc.on.clipboard")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                }
             } else if paint.tool == .pen {
                 drawModePicker
 
