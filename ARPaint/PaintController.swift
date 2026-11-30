@@ -224,6 +224,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var drag: DragState?
     private var handleNodes: [SCNNode] = []
     private var rotateNode: SCNNode?
+    private var deleteNode: SCNNode?
     private var bendDegrees: Float = 30
     private var current: Stroke?
     private var penSettings: PenSettings?
@@ -484,7 +485,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 if !on { cancelDrag(); selected = nil }
             case .editBegin(let p):
                 heldLocation = nil
-                editBegin(at: p, ray: ray)
+                if editBegin(at: p, ray: ray) { changed = true }
             case .pinchBegin:
                 pinchBegin(ray: ray)
             case .pinchScale(let k):
@@ -803,9 +804,22 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         return s.points.count > 1 ? [f, l] : [f]
     }
 
-    private func editBegin(at p: CGPoint, ray: CameraRay?) {
+    /// 線が削除されたら true
+    @discardableResult
+    private func editBegin(at p: CGPoint, ray: CameraRay?) -> Bool {
         pendingDeselect = false
-        guard editing, let ray else { return }
+        guard editing, let ray else { return false }
+
+        // ゴミ箱をタップしたら、選んでいる線を削除（1つ戻るで戻せる）
+        if let sel = selected, let dh = deleteHandleScreen(for: sel, ray: ray),
+           hypot(dh.x - p.x, dh.y - p.y) < 30 {
+            sel.node.removeFromParentNode()
+            strokes.removeAll { $0 === sel }
+            undoStack.append(.erase(removed: [sel], added: []))
+            redoStack.removeAll()
+            selected = nil
+            return true
+        }
 
         // 回転ハンドル（↻）をつかんだか
         if let sel = selected, let rh = rotateHandleScreen(for: sel, ray: ray),
@@ -900,6 +914,21 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         sceneView.scene.rootNode.addChildNode(st.node)
         d.preview = st
         drag = d
+    }
+
+    /// ゴミ箱の画面上の位置：回転ハンドルの右、丸2個分くらい離れた所
+    /// （画面の右端からはみ出すときは左側）
+    private func deleteHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
+        guard let rh = rotateHandleScreen(for: s, ray: ray) else { return nil }
+        let world = ray.point(at: rh, depth: max(0.1, ray.depth(of: center(of: s))))
+        let scaleW = max(0.05, simd_distance(world, ray.origin)) * 0.06
+        var diameter: CGFloat = 36
+        if let a = ray.screen(world), let b = ray.screen(world + ray.right * (scaleW * 0.81)) {
+            diameter = max(20, hypot(b.x - a.x, b.y - a.y))
+        }
+        let offset = diameter * 2.2
+        let x = rh.x + offset < ray.size.width - diameter * 0.6 ? rh.x + offset : rh.x - offset
+        return CGPoint(x: x, y: rh.y)
     }
 
     /// 回転ハンドル（↻）の画面上の位置：線の上側、少し離れた所
@@ -1044,11 +1073,32 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         }
     }()
 
-    private func makeHandleNode(yellow: Bool, rotate: Bool = false) -> SCNNode {
+    /// 削除ボタン（白い丸に赤いゴミ箱）
+    private static let deleteImage: UIImage = {
+        let size = CGSize(width: 64, height: 64)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let r = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)
+            let path = UIBezierPath(ovalIn: r)
+            UIColor.white.setFill(); path.fill()
+            UIColor(white: 0.35, alpha: 1).setStroke()
+            path.lineWidth = 5
+            path.stroke()
+            let cfg = UIImage.SymbolConfiguration(pointSize: 26, weight: .bold)
+            if let sym = UIImage(systemName: "trash.fill", withConfiguration: cfg)?
+                .withTintColor(.systemRed, renderingMode: .alwaysOriginal) {
+                let s = sym.size
+                sym.draw(in: CGRect(x: (size.width - s.width) / 2, y: (size.height - s.height) / 2,
+                                    width: s.width, height: s.height))
+            }
+        }
+    }()
+
+    private func makeHandleNode(yellow: Bool, rotate: Bool = false, delete: Bool = false) -> SCNNode {
         let plane = SCNPlane(width: 1, height: 1)
         let m = SCNMaterial()
         m.lightingModel = .constant
-        m.diffuse.contents = rotate ? Self.rotateImage : (yellow ? Self.handleImages.1 : Self.handleImages.0)
+        m.diffuse.contents = delete ? Self.deleteImage
+            : (rotate ? Self.rotateImage : (yellow ? Self.handleImages.1 : Self.handleImages.0))
         m.readsFromDepthBuffer = false
         m.writesToDepthBuffer = false
         m.isDoubleSided = true
@@ -1065,21 +1115,31 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         if handleNodes.isEmpty {
             handleNodes = [makeHandleNode(yellow: false), makeHandleNode(yellow: false), makeHandleNode(yellow: true)]
             rotateNode = makeHandleNode(yellow: false, rotate: true)
+            deleteNode = makeHandleNode(yellow: false, delete: true)
         }
         let target = drag?.preview ?? selected
         let pts = (editing ? target : nil).map { handlePoints(for: $0) } ?? []
 
         // 回転ハンドル（つまむ・ひねる操作中は隠す）
         var showRotate = false
+        var showDelete = false
         if editing, let t = target, let ray, let rn = rotateNode {
             if case .pinch = drag?.kind {} else if let sp = rotateHandleScreen(for: t, ray: ray) {
                 let world = ray.point(at: sp, depth: max(0.1, ray.depth(of: center(of: t))))
                 rn.simdPosition = world
                 rn.simdScale = V3(repeating: max(0.05, simd_distance(world, ray.origin)) * 0.06)
                 showRotate = true
+                // ゴミ箱は回転ハンドルの横に（調整中は隠す）
+                if drag == nil, let dn = deleteNode, let dp = deleteHandleScreen(for: t, ray: ray) {
+                    let dw = ray.point(at: dp, depth: max(0.1, ray.depth(of: center(of: t))))
+                    dn.simdPosition = dw
+                    dn.simdScale = V3(repeating: max(0.05, simd_distance(dw, ray.origin)) * 0.06)
+                    showDelete = true
+                }
             }
         }
         rotateNode?.isHidden = !showRotate
+        deleteNode?.isHidden = !showDelete
         for (i, n) in handleNodes.enumerated() {
             guard i < pts.count, let ray else {
                 n.isHidden = true
