@@ -469,6 +469,25 @@ final class Stroke {
         rebuildAll()
     }
 
+    /// コピー（ずらして貼り付け用）。新しく描いた線として一番上に重なる
+    convenience init(copyOf s: Stroke, offset: V3) {
+        self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, rainbow: s.rainbow, seed: s.seed)
+        if var sp = s.shapeParams {
+            sp.a += offset; sp.b += offset; sp.c += offset; sp.origin += offset
+            shapeParams = sp
+        }
+        points = s.points.map { $0 + offset }
+        views = s.views
+        hues = s.hues.count == points.count ? s.hues : [Float](repeating: 0, count: points.count)
+        finished = true
+        chunkStarts = [0]
+        while points.count - chunkStarts[chunkStarts.count - 1] > Stroke.chunkSize {
+            chunkStarts.append(chunkStarts[chunkStarts.count - 1] + Stroke.chunkSize - 1)
+        }
+        chunkNodes = chunkStarts.map { _ in makeChunkNode() }
+        rebuildAll()
+    }
+
     /// 点を追加するだけ（形の作り直しは flush でまとめて行う）
     func add(_ p: V3, view: V3) {
         if let last = points.last, let lh = hues.last {

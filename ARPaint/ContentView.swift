@@ -183,10 +183,20 @@ struct ContentView: View {
             }
 
             if paint.editMode {
-                Text("線をタップすると〇が出ます。〇をドラッグで伸ばす（直線・曲線は向きや曲がりも変更）、線そのものをドラッグで移動、2本指でつまむと拡大・縮小、↻をドラッグか2本指でひねると回転、ゴミ箱の左の立体マークをドラッグすると奥行き方向に回転、🗑で削除できます。")
+                Text("線をタップすると〇が出ます。〇をドラッグで伸ばす（直線・曲線は向きや曲がりも変更）、線をドラッグで移動、2本指でつまむと拡大・縮小、↻か2本指でひねると回転、立体マークで奥行き方向に回転、コピーマークでコピー、🗑で削除できます。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if paint.hasClipboard {
+                    Button {
+                        paint.paste()
+                    } label: {
+                        Label("ペースト（画面の真ん中に貼り付け）", systemImage: "doc.on.clipboard")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
             } else if paint.tool == .pen {
                 drawModePicker
 

@@ -140,6 +140,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     @Published private(set) var canRedo = false
     /// 直線・曲線の進み具合：0=始点待ち 1=終点待ち 2=曲線を調整中
     @Published private(set) var shapeStage = 0
+    /// コピーした線があるか（ペーストボタンを出す）
+    @Published private(set) var hasClipboard = false
     @Published private(set) var hasStrokes = false
     @Published private(set) var trackingMessage: String?
     @Published var toast: String?
@@ -186,6 +188,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         case pinchScale(Float)
         case twist(Float)
         case pinchEnd
+        case paste
     }
 
     private let lock = NSLock()
@@ -227,6 +230,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var rotateNode: SCNNode?
     private var deleteNode: SCNNode?
     private var tiltNode: SCNNode?
+    private var copyNode: SCNNode?
+    /// コピーした線と、コピーしたときのカメラからの奥行き
+    private var clipboard: (stroke: Stroke, depth: Float)?
     /// 回転中は ↻ と奥行き回転のハンドルを動かさない（つかんだときの位置で固定）
     private var frozenHandles: (rotate: V3, tilt: V3)?
     private var bendDegrees: Float = 30
@@ -341,6 +347,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     func undo() { enqueue(.undo) }
     func redo() { enqueue(.redo) }
     func confirmCurve() { enqueue(.confirmShape) }
+    func paste() { enqueue(.paste) }
     func cancelShape() { enqueue(.cancelShape) }
     func clear() { enqueue(.clear) }
 
@@ -498,6 +505,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             case .twist(let a):
                 gestureAngle = a
                 applyGesture()
+            case .paste:
+                if pasteClipboard(ray: ray) { changed = true }
             case .pinchEnd:
                 if case .pinch = drag?.kind, commitDrag() { changed = true }
             case .undo:
@@ -825,6 +834,17 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             return true
         }
 
+        // コピーをタップしたか
+        if let sel = selected, let cp = copyHandleScreen(for: sel, ray: ray),
+           hypot(cp.x - p.x, cp.y - p.y) < 30 {
+            clipboard = (sel, max(0.1, ray.depth(of: center(of: sel))))
+            DispatchQueue.main.async {
+                self.hasClipboard = true
+                self.showToast("コピーしました。「ペースト」で画面の真ん中に貼り付けます")
+            }
+            return false
+        }
+
         // 奥行き回転ハンドルをつかんだか
         if let sel = selected, let th = tiltHandleScreen(for: sel, ray: ray),
            hypot(th.x - p.x, th.y - p.y) < 30 {
@@ -943,14 +963,32 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     }
 
     /// ↻ の右に [奥行き回転][ゴミ箱] を並べる（右にはみ出すときは ↻ の左に同じ並びで）
-    private func sideHandleScreens(for s: Stroke, ray: CameraRay) -> (tilt: CGPoint, delete: CGPoint)? {
+    /// ↻ の右に [コピー][奥行き回転][ゴミ箱] を並べる（右にはみ出すときは ↻ の左に同じ並びで）
+    private func sideHandleScreens(for s: Stroke, ray: CameraRay)
+        -> (copy: CGPoint, tilt: CGPoint, delete: CGPoint)? {
         guard let rh = rotateHandleScreen(for: s, ray: ray) else { return nil }
         let d = handleDiameter(for: s, at: rh, ray: ray)
-        let near = d * 2.2, far = d * 3.5
-        if rh.x + far < ray.size.width - d * 0.6 {
-            return (CGPoint(x: rh.x + near, y: rh.y), CGPoint(x: rh.x + far, y: rh.y))
+        let o1 = d * 2.2, o2 = d * 3.5, o3 = d * 4.8
+        if rh.x + o3 < ray.size.width - d * 0.6 {
+            return (CGPoint(x: rh.x + o1, y: rh.y), CGPoint(x: rh.x + o2, y: rh.y), CGPoint(x: rh.x + o3, y: rh.y))
         }
-        return (CGPoint(x: rh.x - far, y: rh.y), CGPoint(x: rh.x - near, y: rh.y))
+        return (CGPoint(x: rh.x - o3, y: rh.y), CGPoint(x: rh.x - o2, y: rh.y), CGPoint(x: rh.x - o1, y: rh.y))
+    }
+
+    private func copyHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
+        sideHandleScreens(for: s, ray: ray)?.copy
+    }
+
+    /// コピーした線を、画面の真ん中（コピーしたときと同じ奥行き）に貼り付ける
+    private func pasteClipboard(ray: CameraRay?) -> Bool {
+        guard editing, let clip = clipboard, let ray else { return false }
+        let mid = CGPoint(x: ray.size.width / 2, y: ray.size.height / 2)
+        let target = ray.point(at: mid, depth: clip.depth)
+        let st = Stroke(copyOf: clip.stroke, offset: target - center(of: clip.stroke))
+        sceneView.scene.rootNode.addChildNode(st.node)
+        recordAdd(st)
+        selected = st
+        return true
     }
 
     private func deleteHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
@@ -1145,6 +1183,26 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     }()
 
     /// 奥行き回転ハンドル（白い丸に立体の回転マーク）
+    /// コピーのハンドル（白い丸に重なった紙）
+    private static let copyImage: UIImage = {
+        let size = CGSize(width: 64, height: 64)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let r = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)
+            let path = UIBezierPath(ovalIn: r)
+            UIColor.white.setFill(); path.fill()
+            UIColor(white: 0.35, alpha: 1).setStroke()
+            path.lineWidth = 5
+            path.stroke()
+            let cfg = UIImage.SymbolConfiguration(pointSize: 24, weight: .bold)
+            if let sym = UIImage(systemName: "doc.on.doc.fill", withConfiguration: cfg)?
+                .withTintColor(UIColor(white: 0.3, alpha: 1), renderingMode: .alwaysOriginal) {
+                let s = sym.size
+                sym.draw(in: CGRect(x: (size.width - s.width) / 2, y: (size.height - s.height) / 2,
+                                    width: s.width, height: s.height))
+            }
+        }
+    }()
+
     private static let tiltImage: UIImage = {
         let size = CGSize(width: 64, height: 64)
         return UIGraphicsImageRenderer(size: size).image { _ in
@@ -1166,11 +1224,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     }()
 
     private func makeHandleNode(yellow: Bool, rotate: Bool = false, delete: Bool = false,
-                                tilt: Bool = false) -> SCNNode {
+                                tilt: Bool = false, copy: Bool = false) -> SCNNode {
         let plane = SCNPlane(width: 1, height: 1)
         let m = SCNMaterial()
         m.lightingModel = .constant
-        m.diffuse.contents = tilt ? Self.tiltImage : (delete ? Self.deleteImage
+        m.diffuse.contents = copy ? Self.copyImage : tilt ? Self.tiltImage : (delete ? Self.deleteImage
             : (rotate ? Self.rotateImage : (yellow ? Self.handleImages.1 : Self.handleImages.0)))
         m.readsFromDepthBuffer = false
         m.writesToDepthBuffer = false
@@ -1190,6 +1248,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             rotateNode = makeHandleNode(yellow: false, rotate: true)
             deleteNode = makeHandleNode(yellow: false, delete: true)
             tiltNode = makeHandleNode(yellow: false, tilt: true)
+            copyNode = makeHandleNode(yellow: false, copy: true)
         }
         let target = drag?.preview ?? selected
         let pts = (editing ? target : nil).map { handlePoints(for: $0) } ?? []
@@ -1198,6 +1257,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         var showRotate = false
         var showDelete = false
         var showTilt = false
+        var showCopy = false
         func place(_ n: SCNNode?, _ w: V3, _ ray: CameraRay) {
             n?.simdPosition = w
             n?.simdScale = V3(repeating: max(0.05, simd_distance(w, ray.origin)) * 0.06)
@@ -1225,11 +1285,16 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                     place(tiltNode, ray.point(at: tp, depth: max(0.1, ray.depth(of: center(of: t)))), ray)
                     showTilt = true
                 }
+                if drag == nil, let cp = copyHandleScreen(for: t, ray: ray) {
+                    place(copyNode, ray.point(at: cp, depth: max(0.1, ray.depth(of: center(of: t)))), ray)
+                    showCopy = true
+                }
             }
         }
         rotateNode?.isHidden = !showRotate
         deleteNode?.isHidden = !showDelete
         tiltNode?.isHidden = !showTilt
+        copyNode?.isHidden = !showCopy
         for (i, n) in handleNodes.enumerated() {
             guard i < pts.count, let ray else {
                 n.isHidden = true
