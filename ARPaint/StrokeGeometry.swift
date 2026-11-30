@@ -560,8 +560,73 @@ final class Stroke {
         rebuildAll()
     }
 
+    private func voxelKey(_ p: V3) -> SIMD3<Int32> {
+        let s = voxelSize
+        return SIMD3<Int32>(Int32(floor(p.x / s)), Int32(floor(p.y / s)), Int32(floor(p.z / s)))
+    }
+
+    /// マス a からマス b まで、面でつながるようにマスを1つずつたどる。
+    /// 同じ傾きなら必ず同じ並び方になるので、規則正しい階段になる
+    static func voxelLine(_ a: SIMD3<Int32>, _ b: SIMD3<Int32>) -> [SIMD3<Int32>] {
+        let d = b &- a
+        var cur = a
+        var out = [a]
+        var step = SIMD3<Int32>(0, 0, 0)
+        var tMax = SIMD3<Float>(repeating: .infinity)
+        var tDelta = SIMD3<Float>(repeating: .infinity)
+        var total = 0
+        for i in 0..<3 where d[i] != 0 {
+            step[i] = d[i] > 0 ? 1 : -1
+            tDelta[i] = 1 / Float(abs(d[i]))
+            tMax[i] = 0.5 * tDelta[i]
+            total += Int(abs(d[i]))
+        }
+        for _ in 0..<min(total, 20_000) {
+            // 一番先に境目に着く向きへ1マス進む（同時なら x→y→z の順）
+            var ax = 0
+            if tMax[1] < tMax[ax] - 1e-5 { ax = 1 }
+            if tMax[2] < tMax[ax] - 1e-5 { ax = 2 }
+            cur[ax] += step[ax]
+            tMax[ax] += tDelta[ax]
+            out.append(cur)
+        }
+        return out
+    }
+
+    /// ほぼ一直線の向きは、ずれを打ち消してまっすぐ（四角柱）にする
+    static func snapVoxelLine(_ a: SIMD3<Int32>, _ b: SIMD3<Int32>) -> SIMD3<Int32> {
+        var d = b &- a
+        let mags = SIMD3<Float>(Float(abs(d.x)), Float(abs(d.y)), Float(abs(d.z)))
+        let major = mags.x >= mags.y && mags.x >= mags.z ? 0 : (mags.y >= mags.z ? 1 : 2)
+        let limit = max(1, 0.2 * mags[major])   // 約11°以内のずれ
+        for i in 0..<3 where i != major && mags[i] <= limit {
+            d[i] = 0
+        }
+        return a &+ d
+    }
+
     private func updateVoxels() {
         let s = voxelSize
+
+        // 直線モードの線：始点と終点のマスから規則正しく並べる
+        if let sp = shapeParams, !sp.isCurve {
+            guard voxelDone != points.count || voxelKeys.isEmpty else { return }
+            voxelKeys = []
+            voxelOwner = []
+            voxelSet = []
+            let a = voxelKey(sp.a)
+            let b = Stroke.snapVoxelLine(a, voxelKey(sp.b))
+            let cells = Stroke.voxelLine(a, b)
+            let last = max(0, points.count - 1)
+            for (i, c) in cells.enumerated() where voxelSet.insert(c).inserted {
+                let t = cells.count > 1 ? Float(i) / Float(cells.count - 1) : 0
+                voxelKeys.append(c)
+                voxelOwner.append(min(last, Int((t * Float(last)).rounded())))
+            }
+            voxelDone = points.count
+            return
+        }
+
         func insert(_ p: V3, _ owner: Int) {
             let k = SIMD3<Int32>(Int32(floor(p.x / s)), Int32(floor(p.y / s)), Int32(floor(p.z / s)))
             if voxelSet.insert(k).inserted {
@@ -819,11 +884,12 @@ extension Stroke {
         let fallback = safeNormalize(sp.mid - sp.origin, V3(0, 0, -1))
 
         let st = Stroke(brush: brush, color: color, radius: radius, nib: nib, rainbow: rainbow, order: order)
+        // 点を足す前に形を設定（ブロックの直線補正で使う）
+        st.shapeParams = sp
         for i in 0..<count {
             let p = sp.point(Float(i) / Float(count - 1))
             st.add(p, view: safeNormalize(p - sp.origin, fallback))
         }
-        st.shapeParams = sp
         st.finish()
         return st
     }
