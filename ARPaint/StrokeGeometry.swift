@@ -263,8 +263,11 @@ enum BrushMaterials {
         if !rainbow && alpha < 0.995 {
             let ms = make(brush, c.withAlphaComponent(1))
             for m in ms {
-                m.transparency *= max(0.02, alpha)
+                // 材質の透明度の設定だけでは効かないブラシがあるので、シェーダーで直接透かす
+                let total = max(0.02, m.transparency * alpha)
+                m.transparency = 1
                 m.writesToDepthBuffer = false
+                m.shaderModifiers = [.fragment: "#pragma transparent\n#pragma body\n_output.color *= \(total);"]
             }
             return ms
         }
