@@ -317,6 +317,10 @@ struct ContentView: View {
                 if paint.drawMode == .curve {
                     curveControls
                 }
+                // 縮小中も色だけは選べるようにする
+                if !panelOpen {
+                    colorRow
+                }
             }
 
             if panelOpen && !paint.editMode {
@@ -329,6 +333,25 @@ struct ContentView: View {
         }
         .padding(16)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    /// 色の選択（レインボー・保存した色・カラーピッカー）
+    private var colorRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                rainbowSwatch
+                ForEach(palette.indices, id: \.self) { i in
+                    swatch(palette[i])
+                }
+                ColorPicker("", selection: Binding(
+                    get: { paint.color },
+                    set: { paint.color = $0; paint.rainbow = false }
+                ), supportsOpacity: true)
+                    .labelsHidden()
+                    .frame(width: 34, height: 34)
+            }
+            .padding(.vertical, 2)
+        }
     }
 
     /// 描き方（フリー・直線・曲線）をアイコンで切り替える
@@ -419,21 +442,7 @@ struct ContentView: View {
             }
             .foregroundStyle(.white)
 
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    rainbowSwatch
-                    ForEach(palette.indices, id: \.self) { i in
-                        swatch(palette[i])
-                    }
-                    ColorPicker("", selection: Binding(
-                        get: { paint.color },
-                        set: { paint.color = $0; paint.rainbow = false }
-                    ), supportsOpacity: true)
-                        .labelsHidden()
-                        .frame(width: 34, height: 34)
-                }
-                .padding(.vertical, 2)
-            }
+            colorRow
 
             HStack(spacing: 12) {
                 Circle()
