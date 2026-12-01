@@ -500,6 +500,8 @@ final class Stroke {
 
     /// 直線・曲線モードで描いた線の形（調整モードで使う）
     var shapeParams: ShapeParams?
+    /// グループ番号（グループ化した線どうしは同じ番号）
+    var groupID: Int?
 
     /// 後から置かれたブロックに隠されたマス
     private(set) var hiddenVoxels = Set<SIMD3<Int32>>()
@@ -547,6 +549,7 @@ final class Stroke {
     convenience init(fragmentOf s: Stroke, points: [V3], views: [V3], hues: [Float], radius: Float? = nil) {
         self.init(brush: s.brush, color: s.color, radius: radius ?? s.radius, nib: s.nib, rainbow: s.rainbow,
                   seed: s.seed, order: s.order)
+        self.groupID = s.groupID
         self.points = points
         self.views = views
         self.hues = hues.count == points.count ? hues : [Float](repeating: 0, count: points.count)
@@ -1094,7 +1097,9 @@ extension Stroke {
 
     /// 同じ見た目のまま、形だけ変えた線を作る
     func reshaped(_ sp: ShapeParams, radius newRadius: Float? = nil) -> Stroke {
-        Stroke.shape(sp, brush: brush, color: color, radius: newRadius ?? radius, nib: nib,
-                     rainbow: rainbow, order: order)
+        let st = Stroke.shape(sp, brush: brush, color: color, radius: newRadius ?? radius, nib: nib,
+                              rainbow: rainbow, order: order)
+        st.groupID = groupID
+        return st
     }
 }

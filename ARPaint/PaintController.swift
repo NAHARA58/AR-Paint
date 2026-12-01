@@ -142,6 +142,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     @Published private(set) var shapeStage = 0
     /// コピーした線があるか（ペーストボタンを出す）
     @Published private(set) var hasClipboard = false
+    /// まとめて選んでいる線の本数（2本以上でグループ化できる）
+    @Published private(set) var multiSelectCount = 0
+    /// グループを選んでいるか（グループ解除できる）
+    @Published private(set) var groupSelected = false
     /// 一時保存した作品があるか
     @Published private(set) var hasSave = ArtworkStore.hasSave
     /// 保存した作品を元の場所に戻すため、部屋を認識している途中か
@@ -157,6 +161,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     let sceneView = PaintSceneView(frame: .zero)
     private let eraserRing = UIView()
+    private let marqueeView = UIView()
+    private let marqueeLayer = CAShapeLayer()
     private let pinch = UIPinchGestureRecognizer()
     private let twist = UIRotationGestureRecognizer()
     private var activeGestures = Set<ObjectIdentifier>()
@@ -188,6 +194,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         case finishShape
         case setEditMode(Bool)
         case editBegin(CGPoint)
+        case selectVisible
+        case group
+        case ungroup
         case pinchBegin
         case pinchScale(Float)
         case twist(Float)
@@ -209,6 +218,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private enum Action {
         case add(Stroke)
         case erase(removed: [Stroke], added: [Stroke])
+        /// グループ化・グループ解除（線ごとのグループ番号の前後）
+        case regroup([Stroke], before: [Int?], after: [Int?])
     }
 
     private var strokes: [Stroke] = []
@@ -225,16 +236,36 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         /// 横回転：左右ドラッグで縦軸まわり（コマのように）
         case yaw(V3, V3, CGPoint)
     }
+    /// 調整中の状態。グループなら originals に全部の線が入る
     private struct DragState {
         let kind: DragKind
-        let original: Stroke
-        /// 直線・曲線なら形、フリーハンドなら nil
-        let start: ShapeParams?
+        let originals: [Stroke]
+        /// 直線・曲線なら形、フリーハンドなら nil（originals と同じ順）
+        let starts: [ShapeParams?]
         let grab: V3
-        var preview: Stroke?
+        var previews: [Stroke] = []
+
+        init(kind: DragKind, targets: [Stroke], grab: V3) {
+            self.kind = kind
+            originals = targets
+            starts = targets.map { $0.shapeParams }
+            self.grab = grab
+        }
+
+        var original: Stroke { originals[0] }
+        var start: ShapeParams? { starts[0] }
     }
     private var editing = false
     private var selected: Stroke?
+    /// 選んでいるグループの線（グループ選択中だけ）
+    private var selectedGroup: [Stroke] = []
+    /// まとめて選んだ線（グループ化する前の複数選択）
+    private var multiSel: [Stroke] = []
+    private var lastPublishedSelection = (0, false)
+    // 囲んで選択
+    private var marqueeStart: CGPoint?
+    private var marqueeEnd: CGPoint?
+    private var marqueeActive = false
     private var pendingDeselect = false
     private var gestureScale: Float = 1
     private var gestureAngle: Float = 0
@@ -246,7 +277,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var tiltNode: SCNNode?
     private var copyNode: SCNNode?
     /// コピーした線と、コピーしたときのカメラからの奥行き
-    private var clipboard: (stroke: Stroke, depth: Float)?
+    private var clipboard: (strokes: [Stroke], depth: Float)?
     /// 回転中は ↻ と奥行き回転のハンドルを動かさない（つかんだときの位置で固定）
     private var frozenHandles: (rotate: V3, pitch: V3, tilt: V3)?
     private var pitchNode: SCNNode?
@@ -297,6 +328,17 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         eraserRing.layer.borderWidth = 2
         eraserRing.backgroundColor = UIColor.white.withAlphaComponent(0.18)
         sceneView.addSubview(eraserRing)
+
+        // 囲んで選択の点線の四角
+        marqueeView.isUserInteractionEnabled = false
+        marqueeView.isHidden = true
+        marqueeView.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        marqueeLayer.strokeColor = UIColor.white.cgColor
+        marqueeLayer.fillColor = UIColor.clear.cgColor
+        marqueeLayer.lineWidth = 2
+        marqueeLayer.lineDashPattern = [6, 4]
+        marqueeView.layer.addSublayer(marqueeLayer)
+        sceneView.addSubview(marqueeView)
         haptic.prepare()
     }
 
@@ -408,6 +450,22 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     func redo() { enqueue(.redo) }
     func confirmCurve() { enqueue(.confirmShape) }
     func paste() { enqueue(.paste) }
+    /// 画面に映っている線をまとめて選ぶ
+    func selectVisible() { enqueue(.selectVisible) }
+    func makeGroup() { enqueue(.group) }
+    func ungroup() { enqueue(.ungroup) }
+
+    /// 囲んで選択の四角を表示（nil で隠す）
+    private func showMarquee(_ rect: CGRect?) {
+        guard let rect else {
+            marqueeView.isHidden = true
+            return
+        }
+        marqueeView.isHidden = false
+        marqueeView.frame = rect
+        marqueeLayer.frame = marqueeView.bounds
+        marqueeLayer.path = UIBezierPath(rect: marqueeView.bounds).cgPath
+    }
     func cancelShape() { enqueue(.cancelShape) }
     func clear() { enqueue(.clear) }
 
@@ -541,12 +599,19 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                     for p in pts where erase(at: p, ray: ray) { changed = true }
                 } else if drag != nil, let p = pts.last {
                     updateDrag(to: p, ray: ray)
+                } else if marqueeStart != nil, let p = pts.last {
+                    updateMarquee(p)
                 }
             case .end:
                 heldLocation = nil
                 if current != nil { endStroke(); changed = true }
                 if erasing { finishErase(); changed = true }
-                if pendingDeselect { selected = nil; pendingDeselect = false }
+                if marqueeActive {
+                    finishMarquee(ray: ray)
+                } else {
+                    endMarquee()
+                }
+                if pendingDeselect { clearSelection(); pendingDeselect = false }
                 if let act = pendingIconAction {
                     pendingIconAction = nil
                     pressedIcon = nil
@@ -558,7 +623,13 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 }
             case .setEditMode(let on):
                 editing = on
-                if !on { cancelDrag(); selected = nil }
+                if !on { cancelDrag(); clearSelection(); endMarquee() }
+            case .selectVisible:
+                selectVisible(ray: ray)
+            case .group:
+                if groupSelection() { changed = true }
+            case .ungroup:
+                if ungroupSelection() { changed = true }
             case .editBegin(let p):
                 heldLocation = nil
                 if editBegin(at: p, ray: ray) { changed = true }
@@ -633,12 +704,20 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         }
         current?.flush()
 
-        if let sel = selected, drag == nil, !strokes.contains(where: { $0 === sel }) {
-            selected = nil
+        if drag == nil {
+            // 取り消しなどで消えた線は選択から外す
+            if let sel = selected, !strokes.contains(where: { $0 === sel }) { selected = nil }
+            if !selectedGroup.isEmpty {
+                selectedGroup = selectedGroup.filter { s in strokes.contains { $0 === s } }
+            }
+            if !multiSel.isEmpty {
+                multiSel = multiSel.filter { s in strokes.contains { $0 === s } }
+            }
         }
+        publishSelection()
         updateHandles(ray: ray)
 
-        if changed || current?.brush.isVoxel == true || drag?.preview?.brush.isVoxel == true || shape?.preview?.brush.isVoxel == true {
+        if changed || current?.brush.isVoxel == true || drag?.previews.contains(where: { $0.brush.isVoxel }) == true || shape?.preview?.brush.isVoxel == true {
             resolveVoxels()
         }
         if tryRestore() { changed = true }
@@ -655,7 +734,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// （ぴったり重なった面がちらつくのを防ぐ）
     private func resolveVoxels() {
         var list = strokes.filter { $0.brush.isVoxel && !$0.node.isHidden }
-        if let p = drag?.preview, p.brush.isVoxel { list.append(p) }
+        list.append(contentsOf: (drag?.previews ?? []).filter { $0.brush.isVoxel })
         if let c = current, c.brush.isVoxel { list.append(c) }
         if let p = shape?.preview, p.brush.isVoxel { list.append(p) }
         guard list.count > 1 || list.contains(where: { !$0.hiddenVoxels.isEmpty }) else { return }
@@ -744,7 +823,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 sceneView.scene.rootNode.addChildNode(s.node)
                 strokes.append(s)
             }
+        case .regroup(let list, _, let after):
+            for (s, g) in zip(list, after) { s.groupID = g }
         }
+        selectedGroup = []
+        multiSel = []
         undoStack.append(action)
     }
 
@@ -895,84 +978,82 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         return s.points.count > 1 ? [f, l] : [f]
     }
 
+    /// 今操作の対象になっている線：グループならその全部、1本ならその線
+    private var editTargets: [Stroke] {
+        if !selectedGroup.isEmpty { return selectedGroup }
+        return selected.map { [$0] } ?? []
+    }
+
+    private func screenDistance(to ss: [Stroke], from p: CGPoint, ray: CameraRay) -> CGFloat {
+        ss.map { screenDistance(to: $0, from: p, ray: ray) }.min() ?? .infinity
+    }
+
+    /// 選択をすべて外す
+    private func clearSelection() {
+        selected = nil
+        selectedGroup = []
+        multiSel = []
+    }
+
     /// 線が削除されたら true
     @discardableResult
     private func editBegin(at p: CGPoint, ray: CameraRay?) -> Bool {
         pendingDeselect = false
         pendingIconAction = nil
         pressedIcon = nil
+        endMarquee()
         guard editing, let ray else { return false }
 
-        // ゴミ箱をタップしたら、選んでいる線を削除（1つ戻るで戻せる）
-        if let sel = selected, let dh = deleteHandleScreen(for: sel, ray: ray),
-           hypot(dh.x - p.x, dh.y - p.y) < 30 {
-            pendingIconAction = .delete
-            pressedIcon = deleteNode
-            return false
-        }
-
-        // コピーをタップしたか
-        if let sel = selected, let cp = copyHandleScreen(for: sel, ray: ray),
-           hypot(cp.x - p.x, cp.y - p.y) < 30 {
-            pendingIconAction = .copy
-            pressedIcon = copyNode
-            return false
-        }
-
-        // 手前・奥ハンドルをつかんだか
-        if let sel = selected, let ph = pitchHandleScreen(for: sel, ray: ray),
-           hypot(ph.x - p.x, ph.y - p.y) < 30 {
-            let c = center(of: sel)
-            freezeSideHandles(for: sel, ray: ray)
-            pressedIcon = pitchNode
-            drag = DragState(kind: .pitch(c, ray.right, p), original: sel, start: sel.shapeParams,
-                             grab: c, preview: nil)
-            return false
-        }
-
-        // 奥行き回転ハンドルをつかんだか
-        if let sel = selected, let th = tiltHandleScreen(for: sel, ray: ray),
-           hypot(th.x - p.x, th.y - p.y) < 30 {
-            let c = center(of: sel)
-            freezeSideHandles(for: sel, ray: ray)
-            pressedIcon = tiltNode
-            drag = DragState(kind: .tilt(c, ray.up, ray.right, p), original: sel, start: sel.shapeParams,
-                             grab: c, preview: nil)
-            return false
-        }
-
-        // ペーストをタップしたか（コピーしていないときは何もしない）
-        if let sel = selected, let pp = sideHandleScreens(for: sel, ray: ray)?.paste,
-           hypot(pp.x - p.x, pp.y - p.y) < 30 {
-            pendingIconAction = .paste
-            pressedIcon = pasteNode
-            return false
-        }
-
-        // 横回転ハンドルをつかんだか（左右ドラッグでコマのように回る）
-        if let sel = selected, let rh = rotateHandleScreen(for: sel, ray: ray),
-           hypot(rh.x - p.x, rh.y - p.y) < 30 {
-            let c = center(of: sel)
-            freezeSideHandles(for: sel, ray: ray)
-            pressedIcon = rotateNode
-            drag = DragState(kind: .yaw(c, ray.up, p), original: sel, start: sel.shapeParams,
-                             grab: c, preview: nil)
-            return false
-        }
-
-        // 選んでいる線の〇をつかんだか
-        if let sel = selected {
-            for (i, h) in handlePoints(for: sel).enumerated() {
-                if let q = ray.screen(h), hypot(q.x - p.x, q.y - p.y) < 30 {
-                    drag = DragState(kind: .handle(i), original: sel, start: sel.shapeParams, grab: h, preview: nil)
+        let t = editTargets
+        if !t.isEmpty {
+            func hit(_ q: CGPoint) -> Bool { hypot(q.x - p.x, q.y - p.y) < 30 }
+            let c = center(of: t)
+            if let side = sideHandleScreens(for: t, ray: ray) {
+                // コピー・ペースト・削除は指を離したときに行う
+                if hit(side.delete) { pendingIconAction = .delete; pressedIcon = deleteNode; return false }
+                if hit(side.copy) { pendingIconAction = .copy; pressedIcon = copyNode; return false }
+                if hit(side.paste) { pendingIconAction = .paste; pressedIcon = pasteNode; return false }
+                // 縦回転（上下ドラッグ）
+                if hit(side.pitch) {
+                    freezeSideHandles(for: t, ray: ray)
+                    pressedIcon = pitchNode
+                    drag = DragState(kind: .pitch(c, ray.right, p), targets: t, grab: c)
+                    return false
+                }
+                // 立体回転
+                if hit(side.tilt) {
+                    freezeSideHandles(for: t, ray: ray)
+                    pressedIcon = tiltNode
+                    drag = DragState(kind: .tilt(c, ray.up, ray.right, p), targets: t, grab: c)
                     return false
                 }
             }
-            // 線そのものをつかんだら全体を動かす
-            if screenDistance(to: sel, from: p, ray: ray) < 24 {
-                let ref = sel.shapeParams?.mid ?? sel.points[sel.points.count / 2]
+            // 横回転（左右ドラッグでコマのように回る）
+            if let rh = rotateHandleScreen(for: t, ray: ray), hit(rh) {
+                freezeSideHandles(for: t, ray: ray)
+                pressedIcon = rotateNode
+                drag = DragState(kind: .yaw(c, ray.up, p), targets: t, grab: c)
+                return false
+            }
+            // 1本だけ選んでいるときは、両端（と曲線の真ん中）の〇で伸ばせる
+            if selectedGroup.isEmpty, let sel = selected {
+                for (i, h) in handlePoints(for: sel).enumerated() {
+                    if let q = ray.screen(h), hit(q) {
+                        drag = DragState(kind: .handle(i), targets: [sel], grab: h)
+                        return false
+                    }
+                }
+            }
+            // 線そのもの（グループならどれか1本）をつかんだら全体を動かす
+            if screenDistance(to: t, from: p, ray: ray) < 24 {
+                let ref: V3
+                if t.count == 1, let s = t.first {
+                    ref = s.shapeParams?.mid ?? s.points[s.points.count / 2]
+                } else {
+                    ref = c
+                }
                 let grab = ray.point(at: p, depth: ray.depth(of: ref))
-                drag = DragState(kind: .body, original: sel, start: sel.shapeParams, grab: grab, preview: nil)
+                drag = DragState(kind: .body, targets: t, grab: grab)
                 return false
             }
         }
@@ -984,35 +1065,181 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             if d < 28, d < (best?.1 ?? .infinity) { best = (s, d) }
         }
         if let b = best?.0 {
-            selected = b
+            if let g = b.groupID {
+                // グループの線をタップしたら、グループ全体を選ぶ
+                selectedGroup = strokes.filter { $0.groupID == g }
+                selected = nil
+                multiSel = []
+            } else if !multiSel.isEmpty {
+                // 複数選択中は、タップで足したり外したりする
+                if let i = multiSel.firstIndex(where: { $0 === b }) {
+                    multiSel.remove(at: i)
+                } else {
+                    multiSel.append(b)
+                }
+            } else {
+                selected = b
+                selectedGroup = []
+            }
         } else {
-            // 何もない所に触れただけでは選択を外さない（2本指の拡大縮小のため）。
-            // 指を離したとき（タップ）に外す
+            // 何もない所：ドラッグすれば囲んで選択、そのまま離せば選択を外す
             pendingDeselect = true
+            marqueeStart = p
         }
         return false
     }
 
+    // MARK: 囲んで選択・全選択・グループ化（描画スレッド）
+
+    private func updateMarquee(_ p: CGPoint) {
+        guard let s = marqueeStart else { return }
+        if !marqueeActive && hypot(p.x - s.x, p.y - s.y) > 12 {
+            marqueeActive = true
+            pendingDeselect = false
+        }
+        guard marqueeActive else { return }
+        marqueeEnd = p
+        let rect = CGRect(x: min(s.x, p.x), y: min(s.y, p.y), width: abs(p.x - s.x), height: abs(p.y - s.y))
+        DispatchQueue.main.async { self.showMarquee(rect) }
+    }
+
+    private func endMarquee() {
+        if marqueeActive { DispatchQueue.main.async { self.showMarquee(nil) } }
+        marqueeStart = nil
+        marqueeEnd = nil
+        marqueeActive = false
+    }
+
+    /// 囲み終わったら、半分以上が四角の中に入っている線を選ぶ
+    private func finishMarquee(ray: CameraRay?) {
+        defer { endMarquee() }
+        guard marqueeActive, let s = marqueeStart, let e = marqueeEnd, let ray else { return }
+        let rect = CGRect(x: min(s.x, e.x), y: min(s.y, e.y), width: abs(e.x - s.x), height: abs(e.y - s.y))
+        let picked = strokes.filter { st in
+            let pts = st.points
+            guard !pts.isEmpty else { return false }
+            let step = max(1, pts.count / 100)
+            var inside = 0, total = 0
+            var i = 0
+            while i < pts.count {
+                total += 1
+                if let q = ray.screen(pts[i]), rect.contains(q) { inside += 1 }
+                i += step
+            }
+            return inside * 2 >= total
+        }
+        applySelection(picked)
+    }
+
+    /// 画面に映っている線を全部選ぶ
+    private func selectVisible(ray: CameraRay?) {
+        guard let ray else { return }
+        let bounds = CGRect(origin: .zero, size: ray.size)
+        let picked = strokes.filter { st in
+            let pts = st.points
+            let step = max(1, pts.count / 100)
+            var i = 0
+            while i < pts.count {
+                if let q = ray.screen(pts[i]), bounds.contains(q) { return true }
+                i += step
+            }
+            return false
+        }
+        applySelection(picked)
+    }
+
+    /// まとめて選んだ線を選択にする（グループの線が入っていればグループ全体を含める）
+    private func applySelection(_ picked: [Stroke]) {
+        var list: [Stroke] = []
+        func add(_ s: Stroke) { if !list.contains(where: { $0 === s }) { list.append(s) } }
+        for s in picked {
+            if let g = s.groupID {
+                strokes.filter { $0.groupID == g }.forEach(add)
+            } else {
+                add(s)
+            }
+        }
+        clearSelection()
+        guard !list.isEmpty else { return }
+        let groups = Set(list.compactMap { $0.groupID })
+        if groups.count == 1, list.allSatisfy({ $0.groupID != nil }) {
+            selectedGroup = list
+        } else if list.count == 1 {
+            selected = list[0]
+        } else {
+            multiSel = list
+        }
+    }
+
+    private func newGroupID() -> Int {
+        (strokes.compactMap { $0.groupID }.max() ?? 0) + 1
+    }
+
+    /// 複数選択した線をグループにする。変わったら true
+    private func groupSelection() -> Bool {
+        guard multiSel.count >= 2 else { return false }
+        let before = multiSel.map { $0.groupID }
+        let gid = newGroupID()
+        multiSel.forEach { $0.groupID = gid }
+        undoStack.append(.regroup(multiSel, before: before, after: multiSel.map { $0.groupID }))
+        redoStack.removeAll()
+        selectedGroup = multiSel
+        multiSel = []
+        selected = nil
+        return true
+    }
+
+    /// 選んでいるグループを解除（線はバラバラにして複数選択のまま残す）。変わったら true
+    private func ungroupSelection() -> Bool {
+        guard !selectedGroup.isEmpty else { return false }
+        let members = selectedGroup
+        let before = members.map { $0.groupID }
+        members.forEach { $0.groupID = nil }
+        undoStack.append(.regroup(members, before: before, after: members.map { $0.groupID }))
+        redoStack.removeAll()
+        selectedGroup = []
+        multiSel = members.count >= 2 ? members : []
+        selected = members.count == 1 ? members[0] : nil
+        return true
+    }
+
+    /// 選択の状態を画面（パネルのボタン）に知らせる
+    private func publishSelection() {
+        let state = (multiSel.count, !selectedGroup.isEmpty)
+        guard state != lastPublishedSelection else { return }
+        lastPublishedSelection = state
+        DispatchQueue.main.async {
+            self.multiSelectCount = state.0
+            self.groupSelected = state.1
+        }
+    }
+
     // MARK: 2本指で拡大・縮小（描画スレッド）
 
-    private func center(of s: Stroke) -> V3 {
-        guard var lo = s.points.first else { return .zero }
-        var hi = lo
-        for p in s.points { lo = simd_min(lo, p); hi = simd_max(hi, p) }
-        return (lo + hi) * 0.5
+    private func center(of ss: [Stroke]) -> V3 {
+        var lo = V3(repeating: .greatestFiniteMagnitude), hi = V3(repeating: -.greatestFiniteMagnitude)
+        var any = false
+        for s in ss {
+            for p in s.points { lo = simd_min(lo, p); hi = simd_max(hi, p); any = true }
+        }
+        return any ? (lo + hi) * 0.5 : .zero
     }
+
+    private func center(of s: Stroke) -> V3 { center(of: [s]) }
 
     private func pinchBegin(ray: CameraRay?) {
         pendingDeselect = false
         pendingIconAction = nil
         pressedIcon = nil
+        endMarquee()
         cancelDrag()
         gestureScale = 1
         gestureAngle = 0
         gestureAxis = ray?.forward ?? V3(0, 0, -1)
-        guard editing, let sel = selected, !sel.points.isEmpty else { return }
-        let c = center(of: sel)
-        drag = DragState(kind: .pinch(c), original: sel, start: sel.shapeParams, grab: c, preview: nil)
+        let t = editTargets
+        guard editing, !t.isEmpty else { return }
+        let c = center(of: t)
+        drag = DragState(kind: .pinch(c), targets: t, grab: c)
     }
 
     private func applyGesture() {
@@ -1021,34 +1248,42 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         applyTransform(center: c, scale: gestureScale, rotation: q)
     }
 
-    /// 線全体を中心まわりに回転・拡大縮小したものを作って表示する（太さも一緒に拡大縮小）
-    private func applyTransform(center c: V3, scale: Float, rotation rot: simd_quatf) {
-        guard var d = drag else { return }
-        let k = max(0.05, min(20, scale))
-        func tf(_ p: V3) -> V3 { c + rot.act(p - c) * k }
-        let newRadius = max(0.0005, d.original.radius * k)
-        let st: Stroke
-        if var sp = d.start {
+    /// 1本の線を、中心まわりに回転・拡大縮小・移動したものを作る（太さも一緒に拡大縮小）
+    private func transformed(_ o: Stroke, _ start: ShapeParams?, center c: V3, scale k: Float,
+                             rotation rot: simd_quatf, offset: V3 = .zero) -> Stroke {
+        func tf(_ p: V3) -> V3 { c + rot.act(p - c) * k + offset }
+        let newRadius = max(0.0005, o.radius * k)
+        if var sp = start {
             sp.a = tf(sp.a)
             sp.b = tf(sp.b)
             sp.c = tf(sp.c)
-            sp.origin = c + rot.act(sp.origin - c)
-            st = d.original.reshaped(sp, radius: newRadius)
-        } else {
-            let o = d.original
-            st = Stroke(fragmentOf: o, points: o.points.map(tf), views: o.views.map { rot.act($0) },
-                        hues: o.hues, radius: newRadius)
+            sp.origin = c + rot.act(sp.origin - c) + offset
+            return o.reshaped(sp, radius: newRadius)
         }
-        d.original.node.isHidden = true
-        d.preview?.node.removeFromParentNode()
-        sceneView.scene.rootNode.addChildNode(st.node)
-        d.preview = st
+        return Stroke(fragmentOf: o, points: o.points.map(tf), views: o.views.map { rot.act($0) },
+                      hues: o.hues, radius: newRadius)
+    }
+
+    /// 調整中の見た目（元の線は隠して、作り直した線を表示）
+    private func showPreviews(_ list: [Stroke]) {
+        guard var d = drag else { return }
+        d.originals.forEach { $0.node.isHidden = true }
+        d.previews.forEach { $0.node.removeFromParentNode() }
+        list.forEach { sceneView.scene.rootNode.addChildNode($0.node) }
+        d.previews = list
         drag = d
     }
 
+    /// 対象の線（グループなら全部）を、全体の中心まわりに回転・拡大縮小する
+    private func applyTransform(center c: V3, scale: Float, rotation rot: simd_quatf) {
+        guard let d = drag else { return }
+        let k = max(0.05, min(20, scale))
+        showPreviews(zip(d.originals, d.starts).map { transformed($0.0, $0.1, center: c, scale: k, rotation: rot) })
+    }
+
     /// 画面上でのハンドルの丸の直径（pt）
-    private func handleDiameter(for s: Stroke, at rh: CGPoint, ray: CameraRay) -> CGFloat {
-        let world = ray.point(at: rh, depth: max(0.1, ray.depth(of: center(of: s))))
+    private func handleDiameter(for ss: [Stroke], at rh: CGPoint, ray: CameraRay) -> CGFloat {
+        let world = ray.point(at: rh, depth: max(0.1, ray.depth(of: center(of: ss))))
         let scaleW = max(0.05, simd_distance(world, ray.origin)) * 0.06
         if let a = ray.screen(world), let b = ray.screen(world + ray.right * (scaleW * 0.81)) {
             return max(20, hypot(b.x - a.x, b.y - a.y))
@@ -1056,24 +1291,13 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         return 36
     }
 
-    /// ↻ の右に [コピー][奥行き回転][ゴミ箱] を並べる（右にはみ出すときは ↻ の左に同じ並びで）
-    /// 1列に [↻]（すき間）[コピー][手前・奥][奥行き回転][ゴミ箱] を並べる
-    private func sideHandleScreens(for s: Stroke, ray: CameraRay)
+    /// 1列に [横回転][縦回転][立体回転][コピー][ペースト][削除] を等間隔に並べる
+    private func sideHandleScreens(for ss: [Stroke], ray: CameraRay)
         -> (copy: CGPoint, pitch: CGPoint, tilt: CGPoint, delete: CGPoint, paste: CGPoint)? {
-        guard let rh = rotateHandleScreen(for: s, ray: ray) else { return nil }
-        let d = handleDiameter(for: s, at: rh, ray: ray)
+        guard let rh = rotateHandleScreen(for: ss, ray: ray) else { return nil }
+        let d = handleDiameter(for: ss, at: rh, ray: ray)
         func at(_ k: CGFloat) -> CGPoint { CGPoint(x: rh.x + d * k, y: rh.y) }
-        // [横回転][縦回転][立体回転][コピー][ペースト][削除] を等間隔に
         return (at(3.9), at(1.3), at(2.6), at(6.5), at(5.2))
-    }
-
-    /// 手前・奥にだけ倒すハンドル
-    private func pitchHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
-        sideHandleScreens(for: s, ray: ray)?.pitch
-    }
-
-    private func copyHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
-        sideHandleScreens(for: s, ray: ray)?.copy
     }
 
     // MARK: 一時保存・再開（描画スレッド）
@@ -1152,53 +1376,58 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     /// コピー・ペースト・削除（指を離したときに行う）。線が増減したら true
     private func performIconAction(_ act: IconAction, ray: CameraRay?) -> Bool {
-        guard let sel = selected else { return false }
+        let t = editTargets
+        guard !t.isEmpty else { return false }
         switch act {
         case .copy:
-            let depth = ray.map { max(0.1, $0.depth(of: center(of: sel))) } ?? 0.35
-            clipboard = (sel, depth)
+            let depth = ray.map { max(0.1, $0.depth(of: center(of: t))) } ?? 0.35
+            clipboard = (t.sorted { $0.order < $1.order }, depth)
+            let msg = t.count > 1 ? "グループをコピーしました。ペーストのアイコンで画面の真ん中に貼り付けます"
+                                  : "コピーしました。ペーストのアイコンで画面の真ん中に貼り付けます"
             DispatchQueue.main.async {
                 self.hasClipboard = true
-                self.showToast("コピーしました。ペーストのアイコンで画面の真ん中に貼り付けます")
+                self.showToast(msg)
             }
             return false
         case .paste:
             return pasteClipboard(ray: ray)
         case .delete:
-            sel.node.removeFromParentNode()
-            strokes.removeAll { $0 === sel }
-            undoStack.append(.erase(removed: [sel], added: []))
+            for s in t {
+                s.node.removeFromParentNode()
+                strokes.removeAll { $0 === s }
+            }
+            undoStack.append(.erase(removed: t, added: []))
             redoStack.removeAll()
-            selected = nil
+            clearSelection()
             return true
         }
     }
 
-    /// コピーした線を、画面の真ん中（コピーしたときと同じ奥行き）に貼り付ける
+    /// コピーした線（グループならまとめて）を、画面の真ん中（コピーしたときと同じ奥行き）に貼り付ける
     private func pasteClipboard(ray: CameraRay?) -> Bool {
-        guard editing, let clip = clipboard, let ray else { return false }
+        guard editing, let clip = clipboard, !clip.strokes.isEmpty, let ray else { return false }
         let mid = CGPoint(x: ray.size.width / 2, y: ray.size.height / 2)
         let target = ray.point(at: mid, depth: clip.depth)
-        let st = Stroke(copyOf: clip.stroke, offset: target - center(of: clip.stroke))
-        sceneView.scene.rootNode.addChildNode(st.node)
-        recordAdd(st)
-        selected = st
+        let offset = target - center(of: clip.strokes)
+        let gid: Int? = clip.strokes.count > 1 ? newGroupID() : nil
+        let copies = clip.strokes.map { s -> Stroke in
+            let c = Stroke(copyOf: s, offset: offset)
+            c.groupID = gid
+            return c
+        }
+        copies.forEach { sceneView.scene.rootNode.addChildNode($0.node) }
+        strokes.append(contentsOf: copies)
+        undoStack.append(.erase(removed: [], added: copies))
+        redoStack.removeAll()
+        clearSelection()
+        if copies.count == 1 { selected = copies[0] } else { selectedGroup = copies }
         return true
     }
 
-    private func deleteHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
-        sideHandleScreens(for: s, ray: ray)?.delete
-    }
-
-    /// 奥行き回転ハンドル：ゴミ箱の左隣
-    private func tiltHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
-        sideHandleScreens(for: s, ray: ray)?.tilt
-    }
-
-    private func freezeSideHandles(for s: Stroke, ray: CameraRay) {
-        let depth = max(0.1, ray.depth(of: center(of: s)))
-        guard let rh = rotateHandleScreen(for: s, ray: ray),
-              let side = sideHandleScreens(for: s, ray: ray) else {
+    private func freezeSideHandles(for ss: [Stroke], ray: CameraRay) {
+        let depth = max(0.1, ray.depth(of: center(of: ss)))
+        guard let rh = rotateHandleScreen(for: ss, ray: ray),
+              let side = sideHandleScreens(for: ss, ray: ray) else {
             frozenHandles = nil
             return
         }
@@ -1206,24 +1435,25 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                          ray.point(at: side.tilt, depth: depth))
     }
 
-    /// 回転ハンドル（↻）の画面上の位置：線の上側、少し離れた所
-    private func rotateHandleScreen(for s: Stroke, ray: CameraRay) -> CGPoint? {
-        let pts = s.points
-        guard !pts.isEmpty else { return nil }
-        let step = max(1, pts.count / 200)
+    /// 横回転ハンドル（列の左端）の画面上の位置：線（グループなら全体）の上側
+    private func rotateHandleScreen(for ss: [Stroke], ray: CameraRay) -> CGPoint? {
         var minY = CGFloat.infinity, minX = CGFloat.infinity, maxX = -CGFloat.infinity
-        var i = 0
-        while i < pts.count {
-            if let q = ray.screen(pts[i]) {
-                minY = min(minY, q.y); minX = min(minX, q.x); maxX = max(maxX, q.x)
+        for s in ss {
+            let pts = s.points
+            let step = max(1, pts.count / 200)
+            var i = 0
+            while i < pts.count {
+                if let q = ray.screen(pts[i]) {
+                    minY = min(minY, q.y); minX = min(minX, q.x); maxX = max(maxX, q.x)
+                }
+                i += step
             }
-            i += step
         }
         guard minY.isFinite else { return nil }
-        // ハンドルの列（幅は丸 約6.1個分）を線の真ん中にそろえ、画面からはみ出さないようにずらす
+        // ハンドルの列（幅は丸 約6.5個分）を真ん中にそろえ、画面からはみ出さないようにずらす
         let y = max(70, minY - 48)
         let cx = (minX + maxX) / 2
-        let d = handleDiameter(for: s, at: CGPoint(x: cx, y: y), ray: ray)
+        let d = handleDiameter(for: ss, at: CGPoint(x: cx, y: y), ray: ray)
         let span = d * 6.5
         let margin = d * 0.7
         let x0 = min(max(cx - span / 2, margin), max(margin, ray.size.width - margin - span))
@@ -1231,86 +1461,67 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     }
 
     private func updateDrag(to p: CGPoint, ray: CameraRay?) {
-        guard var d = drag, let ray else { return }
-        if case .rotate(let c, let axis, let a0) = d.kind {
+        guard let d = drag, let ray else { return }
+        let identity = simd_quatf(angle: 0, axis: V3(0, 1, 0))
+        switch d.kind {
+        case .rotate(let c, let axis, let a0):
             guard let sc = ray.screen(c) else { return }
             let a = Float(atan2(p.y - sc.y, p.x - sc.x))
             applyTransform(center: c, scale: 1,
                            rotation: simd_quatf(angle: a - a0, axis: safeNormalize(axis, V3(0, 0, -1))))
-            return
-        }
-        if case .yaw(let c, let up, let p0) = d.kind {
+        case .yaw(let c, let up, let p0):
             // 左右ドラッグだけ：縦軸まわりに回す（右へドラッグで手前側が右へ）
             let q = simd_quatf(angle: Float(p.x - p0.x) * 0.012, axis: safeNormalize(up, V3(0, 1, 0)))
             applyTransform(center: c, scale: 1, rotation: q)
-            return
-        }
-        if case .pitch(let c, let right, let p0) = d.kind {
+        case .pitch(let c, let right, let p0):
             // 上下ドラッグだけ：横軸まわりに手前・奥へ倒す
             let q = simd_quatf(angle: Float(p.y - p0.y) * 0.012, axis: safeNormalize(right, V3(1, 0, 0)))
             applyTransform(center: c, scale: 1, rotation: q)
-            return
-        }
-        if case .tilt(let c, let up, let right, let p0) = d.kind {
-            // 左右ドラッグ：縦軸まわり（手前が左右へ）、上下ドラッグ：横軸まわり（手前が上下へ）
+        case .tilt(let c, let up, let right, let p0):
+            // 左右ドラッグ：縦軸まわり、上下ドラッグ：横軸まわり
             let perPoint: Float = 0.012
             let yaw = simd_quatf(angle: Float(p.x - p0.x) * perPoint, axis: safeNormalize(up, V3(0, 1, 0)))
             let pitch = simd_quatf(angle: Float(p.y - p0.y) * perPoint, axis: safeNormalize(right, V3(1, 0, 0)))
             applyTransform(center: c, scale: 1, rotation: yaw * pitch)
+        case .pinch:
             return
-        }
-        let target = ray.point(at: p, depth: ray.depth(of: d.grab))
-        let st: Stroke
-
-        if var sp = d.start {
-            // 直線・曲線
-            let chordMid0 = (sp.a + sp.b) * 0.5
-            let bendOffset = sp.c - chordMid0
-            switch d.kind {
-            case .handle(0):
-                sp.a = target
-                sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
-            case .handle(1):
-                sp.b = target
-                sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
-            case .handle(_):
-                // 真ん中の〇：曲線の真ん中がそこを通るように制御点を決める
-                sp.c = target * 2 - (sp.a + sp.b) * 0.5
-            case .body:
-                let delta = target - d.grab
-                sp.a += delta; sp.b += delta; sp.c += delta
-            case .pinch, .rotate, .tilt, .pitch, .yaw:
-                return
-            }
-            st = d.original.reshaped(sp)
-        } else {
-            // フリーハンド：角度は変えずに、反対の端を基準に伸び縮み／移動
-            let pts = d.original.points
-            guard let first = pts.first, let last = pts.last else { return }
-            var newPts: [V3]
-            switch d.kind {
-            case .handle(let i):
+        case .body:
+            // 線そのもの（グループなら全部）を平行に動かす
+            let target = ray.point(at: p, depth: ray.depth(of: d.grab))
+            let delta = target - d.grab
+            showPreviews(zip(d.originals, d.starts).map {
+                transformed($0.0, $0.1, center: .zero, scale: 1, rotation: identity, offset: delta)
+            })
+        case .handle(let i):
+            // 1本の線の〇：直線・曲線は端や曲がりを動かす、フリーハンドは反対の端を基準に伸び縮み
+            let o = d.original
+            let target = ray.point(at: p, depth: ray.depth(of: d.grab))
+            if var sp = d.start {
+                let bendOffset = sp.c - (sp.a + sp.b) * 0.5
+                switch i {
+                case 0:
+                    sp.a = target
+                    sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
+                case 1:
+                    sp.b = target
+                    sp.c = (sp.a + sp.b) * 0.5 + (sp.isCurve ? bendOffset : .zero)
+                default:
+                    // 真ん中の〇：曲線の真ん中がそこを通るように制御点を決める
+                    sp.c = target * 2 - (sp.a + sp.b) * 0.5
+                }
+                showPreviews([o.reshaped(sp)])
+            } else {
+                let pts = o.points
+                guard let first = pts.first, let last = pts.last else { return }
                 let anchor = i == 0 ? last : first
                 let end0 = i == 0 ? first : last
                 let axis = end0 - anchor
                 let l2 = simd_length_squared(axis)
                 let k = l2 > 1e-8 ? max(0.05, simd_dot(target - anchor, axis) / l2) : 1
-                newPts = pts.map { anchor + ($0 - anchor) * k }
-            case .body:
-                let delta = target - d.grab
-                newPts = pts.map { $0 + delta }
-            case .pinch, .rotate, .tilt, .pitch, .yaw:
-                return
+                let newPts = pts.map { anchor + ($0 - anchor) * k }
+                showPreviews([Stroke(fragmentOf: o, points: newPts, views: o.views, hues: o.hues)])
             }
-            st = Stroke(fragmentOf: d.original, points: newPts, views: d.original.views,
-                        hues: d.original.hues)
         }
-
-        d.original.node.isHidden = true
-        d.preview?.node.removeFromParentNode()
-        sceneView.scene.rootNode.addChildNode(st.node)
-        d.preview = st
-        drag = d
     }
 
     /// 調整を確定。形が変わったら true
@@ -1319,20 +1530,23 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         drag = nil
         frozenHandles = nil
         pressedIcon = nil
-        guard let st = d.preview else {
-            d.original.node.isHidden = false
-            return false
+        d.originals.forEach { $0.node.isHidden = false }
+        guard !d.previews.isEmpty else { return false }
+        for (o, st) in zip(d.originals, d.previews) {
+            o.node.removeFromParentNode()
+            if let i = strokes.firstIndex(where: { $0 === o }) {
+                strokes[i] = st
+            } else {
+                strokes.append(st)
+            }
         }
-        d.original.node.isHidden = false
-        d.original.node.removeFromParentNode()
-        if let i = strokes.firstIndex(where: { $0 === d.original }) {
-            strokes[i] = st
-        } else {
-            strokes.append(st)
-        }
-        undoStack.append(.erase(removed: [d.original], added: [st]))
+        undoStack.append(.erase(removed: d.originals, added: d.previews))
         redoStack.removeAll()
-        selected = st
+        if !selectedGroup.isEmpty {
+            selectedGroup = d.previews
+        } else {
+            selected = d.previews.first
+        }
         return true
     }
 
@@ -1341,8 +1555,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         drag = nil
         frozenHandles = nil
         pressedIcon = nil
-        d.preview?.node.removeFromParentNode()
-        d.original.node.isHidden = false
+        d.previews.forEach { $0.node.removeFromParentNode() }
+        d.originals.forEach { $0.node.isHidden = false }
     }
 
     private static let pressedGray = UIColor(white: 0.7, alpha: 1)
@@ -1557,7 +1771,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         return n
     }
 
-    /// 〇の位置と大きさを毎コマ更新（画面上でいつも同じ大きさに見えるように）
+    /// 〇やアイコンの位置と大きさを毎コマ更新（画面上でいつも同じ大きさに見えるように）
     private func updateHandles(ray: CameraRay?) {
         if handleNodes.isEmpty {
             handleNodes = [makeHandleNode(yellow: false), makeHandleNode(yellow: false), makeHandleNode(yellow: true)]
@@ -1568,10 +1782,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             pitchNode = makeHandleNode(yellow: false, pitch: true)
             pasteNode = makeHandleNode(yellow: false, paste: true)
         }
-        let target = drag?.preview ?? selected
-        let pts = (editing ? target : nil).map { handlePoints(for: $0) } ?? []
+        let targets: [Stroke] = drag.map { $0.previews.isEmpty ? $0.originals : $0.previews } ?? editTargets
+        // 両端の〇は1本だけ選んでいるときだけ
+        let single = selectedGroup.isEmpty && targets.count == 1
+        let pts = (editing && single) ? handlePoints(for: targets[0]) : []
 
-        // 回転ハンドル（つまむ・ひねる操作中は隠す）
         var showRotate = false
         var showDelete = false
         var showTilt = false
@@ -1581,8 +1796,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             n?.simdPosition = w
             n?.simdScale = V3(repeating: max(0.05, simd_distance(w, ray.origin)) * 0.06)
         }
-        if editing, target != nil, let ray, let fz = frozenHandles {
-            // 回転中：ハンドルはつかんだ位置のまま
+        if editing, !targets.isEmpty, let ray, let fz = frozenHandles {
             // 回転中：つかんでいるアイコンだけ、つかんだ位置のまま表示
             switch drag?.kind {
             case .yaw?:
@@ -1594,29 +1808,17 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             default:
                 break
             }
-        } else if editing, let t = target, let ray, let rn = rotateNode {
-            if case .pinch = drag?.kind {} else if let sp = rotateHandleScreen(for: t, ray: ray) {
-                let world = ray.point(at: sp, depth: max(0.1, ray.depth(of: center(of: t))))
-                rn.simdPosition = world
-                rn.simdScale = V3(repeating: max(0.05, simd_distance(world, ray.origin)) * 0.06)
-                showRotate = true
-                // ゴミ箱は回転ハンドルの横に（調整中は隠す）
-                if drag == nil, let dn = deleteNode, let dp = deleteHandleScreen(for: t, ray: ray) {
-                    let dw = ray.point(at: dp, depth: max(0.1, ray.depth(of: center(of: t))))
-                    dn.simdPosition = dw
-                    dn.simdScale = V3(repeating: max(0.05, simd_distance(dw, ray.origin)) * 0.06)
-                    showDelete = true
-                }
-                if let pp = pitchHandleScreen(for: t, ray: ray) {
-                    place(pitchNode, ray.point(at: pp, depth: max(0.1, ray.depth(of: center(of: t)))), ray)
-                    showPitch = true
-                }
-                if let tp = tiltHandleScreen(for: t, ray: ray) {
-                    place(tiltNode, ray.point(at: tp, depth: max(0.1, ray.depth(of: center(of: t)))), ray)
-                    showTilt = true
-                }
-                if drag == nil, let side = sideHandleScreens(for: t, ray: ray) {
-                    let depth = max(0.1, ray.depth(of: center(of: t)))
+        } else if editing, !targets.isEmpty, let ray {
+            // つまむ・ひねる操作中は隠す
+            if case .pinch = drag?.kind {} else if let rh = rotateHandleScreen(for: targets, ray: ray),
+                                                     let side = sideHandleScreens(for: targets, ray: ray) {
+                let depth = max(0.1, ray.depth(of: center(of: targets)))
+                place(rotateNode, ray.point(at: rh, depth: depth), ray); showRotate = true
+                place(pitchNode, ray.point(at: side.pitch, depth: depth), ray); showPitch = true
+                place(tiltNode, ray.point(at: side.tilt, depth: depth), ray); showTilt = true
+                // コピー・ペースト・削除は調整中は隠す
+                if drag == nil {
+                    place(deleteNode, ray.point(at: side.delete, depth: depth), ray); showDelete = true
                     place(copyNode, ray.point(at: side.copy, depth: depth), ray)
                     place(pasteNode, ray.point(at: side.paste, depth: depth), ray)
                     // コピーしていないときは薄く表示
@@ -1630,6 +1832,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         tiltNode?.isHidden = !showTilt
         copyNode?.isHidden = !showCopy
         pasteNode?.isHidden = !showCopy
+        pitchNode?.isHidden = !showPitch
         // 押しているアイコンはグレー、離したら白
         for n in [rotateNode, pitchNode, tiltNode, copyNode, pasteNode, deleteNode] {
             guard let n, let m = n.geometry?.firstMaterial else { continue }
@@ -1638,7 +1841,6 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 m.multiply.contents = pressed ? Self.pressedGray : UIColor.white
             }
         }
-        pitchNode?.isHidden = !showPitch
         for (i, n) in handleNodes.enumerated() {
             guard i < pts.count, let ray else {
                 n.isHidden = true
@@ -1648,6 +1850,13 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             n.simdPosition = pts[i]
             let dist = max(0.05, simd_distance(pts[i], ray.origin))
             n.simdScale = V3(repeating: dist * 0.055)
+        }
+        // 複数選択・グループ選択中は、選んでいない線を薄くして、選んだ線を目立たせる
+        let highlight: [Stroke] = !multiSel.isEmpty ? multiSel : selectedGroup
+        let dim = editing && !highlight.isEmpty
+        for s in strokes {
+            let want: CGFloat = (!dim || highlight.contains { $0 === s }) ? 1 : 0.3
+            if s.node.opacity != want { s.node.opacity = want }
         }
     }
 
@@ -1667,7 +1876,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 sceneView.scene.rootNode.addChildNode(s.node)
                 strokes.append(s)
             }
+        case .regroup(let list, let before, _):
+            for (s, g) in zip(list, before) { s.groupID = g }
         }
+        selectedGroup = []
+        multiSel = []
     }
 
     // MARK: 消しゴム（描画スレッド）

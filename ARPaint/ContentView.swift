@@ -230,7 +230,19 @@ struct ContentView: View {
             }
 
             if paint.editMode {
-                Text("線をタップすると〇と操作アイコンが出ます。〇をドラッグで伸ばす（直線・曲線は向きや曲がりも変更）、線をドラッグで移動、2本指でつまむと拡大・縮小、2本指でひねると画面上で回転。アイコンは左から 横回転（左右ドラッグ）・縦回転（上下ドラッグ）・立体回転・コピー・ペースト（画面の真ん中に貼り付け）・削除です。")
+                // まとめて選択・グループ
+                HStack(spacing: 8) {
+                    editActionButton("全選択", icon: "checkmark.circle", enabled: true) { paint.selectVisible() }
+                    editActionButton("グループ化", icon: "square.on.square", enabled: paint.multiSelectCount >= 2) {
+                        paint.makeGroup()
+                    }
+                    editActionButton("グループ解除", icon: "square.dashed", enabled: paint.groupSelected) {
+                        paint.ungroup()
+                    }
+                }
+                Text(paint.multiSelectCount >= 2
+                     ? "\(paint.multiSelectCount)本を選択中。タップで足したり外したりできます。「グループ化」すると、まとめて移動・回転・拡大縮小・コピー・削除できます。"
+                     : "線をタップすると〇と操作アイコンが出ます。何もない所をドラッグで囲むか「全選択」で、まとめて選べます。アイコンは左から 横回転・縦回転・立体回転・コピー・ペースト・削除です。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -413,6 +425,27 @@ struct ContentView: View {
     }
 
     // MARK: パーツ
+
+    /// 調整モードのボタン（全選択・グループ化・グループ解除）
+    private func editActionButton(_ title: String, icon: String, enabled: Bool,
+                                  action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .semibold))
+                Text(title)
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .foregroundStyle(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: 48)
+            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+    }
 
     private func modeButton(_ icon: String, selected: Bool, label: String,
                             action: @escaping () -> Void) -> some View {

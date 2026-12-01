@@ -31,6 +31,8 @@ struct SavedStroke: Codable {
     var views: [Float]
     var hues: [Float]
     var shape: SavedShape?
+    /// グループ番号（古い保存データには無い）
+    var group: Int?
 }
 
 private func flat(_ vs: [V3]) -> [Float] {
@@ -65,7 +67,7 @@ extension Stroke {
         }
         return SavedStroke(brush: brush.rawValue, color: [Double(r), Double(g), Double(b), Double(a)],
                            radius: radius, nib: [nib.x, nib.y, nib.z], seed: seed, rainbow: rainbow,
-                           points: flat(points), views: flat(views), hues: hues, shape: shape)
+                           points: flat(points), views: flat(views), hues: hues, shape: shape, group: groupID)
     }
 
     /// 保存データから線を作り直す。tf で位置と向きを動かせる（「目の前に置く」用）
@@ -79,13 +81,16 @@ extension Stroke {
         if let sh = s.shape {
             let sp = ShapeParams(a: tf(v3(sh.a)), b: tf(v3(sh.b)), c: tf(v3(sh.c)),
                                  isCurve: sh.isCurve, origin: tf(v3(sh.origin)))
-            return Stroke.shape(sp, brush: brush, color: color, radius: s.radius, nib: nib, rainbow: s.rainbow)
+            let st = Stroke.shape(sp, brush: brush, color: color, radius: s.radius, nib: nib, rainbow: s.rainbow)
+            st.groupID = s.group
+            return st
         }
         let pts = unflat(s.points).map(tf)
         guard !pts.isEmpty else { return nil }
         var views = unflat(s.views).map { rot.act($0) }
         if views.count != pts.count { views = [V3](repeating: V3(0, 0, -1), count: pts.count) }
         let base = Stroke(brush: brush, color: color, radius: s.radius, nib: nib, rainbow: s.rainbow, seed: s.seed)
+        base.groupID = s.group
         return Stroke(fragmentOf: base, points: pts, views: views, hues: s.hues)
     }
 }
