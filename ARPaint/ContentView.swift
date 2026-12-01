@@ -166,13 +166,18 @@ struct ContentView: View {
 
     /// 日本語 ⇄ English の切り替え
     private var languageButton: some View {
-        Button {
-            lang = lang == "en" ? "ja" : "en"
+        // タップで言語の一覧を出して選ぶ
+        Menu {
+            Picker("", selection: $lang) {
+                ForEach(Lang.all, id: \.code) { l in
+                    Text(l.name).tag(l.code)
+                }
+            }
         } label: {
             HStack(spacing: 5) {
                 Image(systemName: "globe")
                     .font(.system(size: 13, weight: .semibold))
-                Text(lang == "en" ? "English" : "日本語")
+                Text(Lang.name(lang))
                     .font(.system(size: 13, weight: .semibold))
             }
             .foregroundStyle(.white)
@@ -306,7 +311,7 @@ struct ContentView: View {
                 }
                 if showEditHelp {
                     Text(paint.multiSelectCount >= 2
-                         ? tr("\(paint.multiSelectCount)本を選択中。タップで足したり外したりできます。「グループ化」すると、まとめて移動・回転・拡大縮小・コピー・色変更・削除できます。", "\(paint.multiSelectCount) lines selected. Tap to add or remove. Group them to move, rotate, resize, copy, recolor or delete together.")
+                         ? trSelected(paint.multiSelectCount)
                          : tr("線をタップすると〇と操作アイコンが出ます。何もない所をドラッグして四角で囲むと、まとめて選べます。アイコンは上の段が 横回転・縦回転・立体回転、下の段が コピー・ペースト・色変更・削除です。",
                               "Tap a line to show its handles and icons. Drag on an empty spot to draw a box and select several lines. Top row: spin, flip, tilt. Bottom row: copy, paste, recolor, delete."))
                         .font(.footnote)
