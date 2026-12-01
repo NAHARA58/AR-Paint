@@ -52,6 +52,53 @@ extension UIColor {
     }
 }
 
+// MARK: - グラデーション
+
+/// 2〜3色のグラデーション（ユーザーが選んだ色）
+struct ColorRamp: Codable, Equatable {
+    /// sRGB（0...1）の色。2〜3個
+    var colors: [[Float]]
+    /// true: 一定の長さごとにくり返す / false: 線全体で1回
+    var repeating: Bool
+
+    static let `default` = ColorRamp(colors: [[1.0, 0.18, 0.53], [0.61, 0.36, 1.0], [0.09, 0.78, 0.94]],
+                                     repeating: false)
+
+    private var srgb: [V3] { colors.filter { $0.count >= 3 }.map { V3($0[0], $0[1], $0[2]) } }
+
+    /// t(0...1) の色（sRGB）
+    func srgbColor(_ t: Float) -> V3 {
+        let cs = srgb
+        guard let first = cs.first else { return V3(repeating: 1) }
+        guard cs.count > 1 else { return first }
+        let x = max(0, min(1, t)) * Float(cs.count - 1)
+        let i = min(cs.count - 2, Int(x))
+        return cs[i] + (cs[i + 1] - cs[i]) * (x - Float(i))
+    }
+
+    /// t(0...1) の色（頂点カラー用のリニア空間）
+    func color(_ t: Float) -> V3 {
+        let s = srgbColor(t)
+        return V3(pow(s.x, 2.2), pow(s.y, 2.2), pow(s.z, 2.2))
+    }
+
+    func uiColor(_ t: Float) -> UIColor {
+        let s = srgbColor(t)
+        return UIColor(red: CGFloat(s.x), green: CGFloat(s.y), blue: CGFloat(s.z), alpha: 1)
+    }
+
+    /// 点の位置（線に沿った長さ hue）→ t(0...1)
+    func t(hue: Float, span: SIMD2<Float>) -> Float {
+        if repeating {
+            // 1色目→最後の色→1色目… と行き来する（つなぎ目で色が飛ばない）
+            let p = hue - floor(hue)
+            return p < 0.5 ? p * 2 : 2 - p * 2
+        }
+        let len = span.y - span.x
+        return len > 1e-5 ? (hue - span.x) / len : 0
+    }
+}
+
 // MARK: - レインボー
 
 enum Rainbow {
@@ -291,7 +338,21 @@ struct Mesh {
 // MARK: - Materials
 
 enum BrushMaterials {
-    static func make(_ brush: Brush, _ c: UIColor, rainbow: Bool = false) -> [SCNMaterial] {
+    /// グラデーションの金属（同じ色の組み合わせは使い回す）
+    private static var gradientMetalCache: [String: [SCNMaterial]] = [:]
+    static let gradientBands = 16
+
+    static func make(_ brush: Brush, _ c: UIColor, rainbow: Bool = false, ramp: ColorRamp? = nil) -> [SCNMaterial] {
+        if let ramp, brush == .metallic || brush == .voxelMetal {
+            // 金属は映り込みが色を消すので、グラデーションの色ごとの金属材質を使い分ける
+            let key = "\(ramp.colors)"
+            if let ms = gradientMetalCache[key] { return ms }
+            let ms = (0..<gradientBands).map { i in
+                metal(ramp.uiColor((Float(i) + 0.5) / Float(gradientBands)))
+            }
+            gradientMetalCache[key] = ms
+            return ms
+        }
         // 色の不透明度（カラーピッカーで設定）：不透明な色で作ってから全体を透かす（レインボーは対象外）
         let alpha = c.cgColor.alpha
         if !rainbow && alpha < 0.995 {
@@ -684,8 +745,14 @@ final class Stroke {
     let radius: Float
     let nib: V3
     let seed: Int
-    /// 描いている途中で色が虹色に変わる
+    /// 描いている途中で色が変わる（レインボー、またはグラデーション）
     let rainbow: Bool
+    /// グラデーション（nil でレインボー）
+    let ramp: ColorRamp?
+    /// 「線全体で1回」のグラデーションの範囲（消しゴムで分かれた線は元の線の範囲を引き継ぐ）
+    var rampSpan: SIMD2<Float>?
+    /// 描いている途中に、色の配分を作り直した長さ
+    private var rampBuiltLength: Float = 0
     /// 点ごとの色相（レインボー用。線の長さに沿って進む）
     private(set) var hues: [Float] = []
     /// 描いた順番（消しゴムで分かれた線は元の順番を引き継ぐ）
@@ -721,7 +788,7 @@ final class Stroke {
 
     var lastPoint: V3? { points.last }
 
-    init(brush: Brush, color: UIColor, radius: Float, nib: V3, rainbow: Bool = false,
+    init(brush: Brush, color: UIColor, radius: Float, nib: V3, rainbow: Bool = false, ramp: ColorRamp? = nil,
          seed: Int = Int.random(in: 0..<1_000_000), order: Int? = nil) {
         if let order {
             self.order = order
@@ -734,16 +801,18 @@ final class Stroke {
         self.radius = radius
         self.nib = nib
         self.seed = seed
-        self.rainbow = rainbow
-        self.materials = BrushMaterials.make(brush, color, rainbow: rainbow)
+        self.rainbow = rainbow || ramp != nil
+        self.ramp = ramp
+        self.materials = BrushMaterials.make(brush, color, rainbow: rainbow || ramp != nil, ramp: ramp)
 
     }
 
     /// 消しゴムで分割された一部から新しい線を作る
     convenience init(fragmentOf s: Stroke, points: [V3], views: [V3], hues: [Float], radius: Float? = nil) {
         self.init(brush: s.brush, color: s.color, radius: radius ?? s.radius, nib: s.nib, rainbow: s.rainbow,
-                  seed: s.seed, order: s.order)
+                  ramp: s.ramp, seed: s.seed, order: s.order)
         self.groupID = s.groupID
+        self.rampSpan = s.rampSpan ?? (s.hues.isEmpty ? nil : s.currentSpan)
         self.points = points
         self.views = views
         self.hues = hues.count == points.count ? hues : [Float](repeating: 0, count: points.count)
@@ -757,9 +826,10 @@ final class Stroke {
     }
 
     /// 色だけ変えた線（形・グループ・重なり順はそのまま）
-    convenience init(recolorOf s: Stroke, color: UIColor, rainbow: Bool) {
-        self.init(brush: s.brush, color: color, radius: s.radius, nib: s.nib, rainbow: rainbow,
+    convenience init(recolorOf s: Stroke, color: UIColor, rainbow: Bool, ramp: ColorRamp? = nil) {
+        self.init(brush: s.brush, color: color, radius: s.radius, nib: s.nib, rainbow: rainbow, ramp: ramp,
                   seed: s.seed, order: s.order)
+        rampSpan = s.rampSpan
         groupID = s.groupID
         shapeParams = s.shapeParams
         points = s.points
@@ -776,7 +846,9 @@ final class Stroke {
 
     /// コピー（ずらして貼り付け用）。新しく描いた線として一番上に重なる
     convenience init(copyOf s: Stroke, offset: V3) {
-        self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, rainbow: s.rainbow, seed: s.seed)
+        self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, rainbow: s.rainbow, ramp: s.ramp,
+                  seed: s.seed)
+        rampSpan = s.rampSpan
         if var sp = s.shapeParams {
             sp.a += offset; sp.b += offset; sp.c += offset; sp.origin += offset
             shapeParams = sp
@@ -818,8 +890,25 @@ final class Stroke {
     /// 追加された点を反映する（1コマに1回）
     func flush() {
         guard dirtyFrom != nil, !chunkStarts.isEmpty else { return }
+        // 「線全体で1回」のグラデーションは、線が伸びると色の配分が変わるので、
+        // ある程度伸びたら全体を作り直す（毎コマだと重いので間引く）
+        if let ramp, !ramp.repeating, rampSpan == nil, let len = hues.last, len > rampBuiltLength * 1.1 + 0.02 {
+            rampBuiltLength = len
+            rebuildAll()
+            return
+        }
         refreshFrames()
         rebuildChunk(chunkStarts.count - 1, frames: frameCache)
+    }
+
+    /// グラデーションの範囲（固定されていなければ線全体）
+    var currentSpan: SIMD2<Float> { rampSpan ?? SIMD2(hues.first ?? 0, hues.last ?? 0) }
+
+    /// 点 i の色（レインボー・グラデーション）
+    private func multiColor(_ i: Int) -> V3 {
+        guard i < hues.count else { return V3(repeating: 1) }
+        guard let ramp else { return Rainbow.color(hues[i]) }
+        return ramp.color(ramp.t(hue: hues[i], span: currentSpan))
     }
 
     func finish() {
@@ -1016,6 +1105,9 @@ final class Stroke {
     private func hueBand(_ i: Int) -> Int {
         let n = materials.count
         guard n > 1, i < hues.count else { return 0 }
+        if let ramp {
+            return max(0, min(n - 1, Int(ramp.t(hue: hues[i], span: currentSpan) * Float(n))))
+        }
         let h = hues[i] - floor(hues[i])
         return min(n - 1, Int(h * Float(n)))
     }
@@ -1031,7 +1123,7 @@ final class Stroke {
             let shade = metalRainbow
                 ? hueBand(owner)
                 : Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * Float(kinds)) % kinds
-            let tint: V3? = !metalRainbow && rainbow && owner < hues.count ? Rainbow.color(hues[owner]) : nil
+            let tint: V3? = !metalRainbow && rainbow && owner < hues.count ? multiColor(owner) : nil
             ms[shade].addCube(center, s * 0.5, color: tint)
         }
         var out: [(SCNGeometry, Int)] = []
@@ -1053,7 +1145,7 @@ final class Stroke {
         let views = self.views
         var out: [(SCNGeometry, Int)] = []
         // レインボー：点ごとの色（頂点カラー）
-        let pcs: [V3]? = rainbow && hues.count == n ? hues.map(Rainbow.color) : nil
+        let pcs: [V3]? = rainbow && hues.count == n ? (0..<n).map(multiColor) : nil
         func mesh() -> Mesh {
             var m = Mesh()
             m.pointColors = pcs
@@ -1331,13 +1423,13 @@ struct ShapeParams {
 
 extension Stroke {
     static func shape(_ sp: ShapeParams, brush: Brush, color: UIColor, radius: Float,
-                      nib: V3, rainbow: Bool = false, order: Int? = nil) -> Stroke {
+                      nib: V3, rainbow: Bool = false, ramp: ColorRamp? = nil, order: Int? = nil) -> Stroke {
         let spacing = max(0.0015, radius * 0.6)
         let approx = simd_length(sp.c - sp.a) + simd_length(sp.b - sp.c)
         let count = min(4000, max(2, Int(ceil(approx / spacing)) + 1))
         let fallback = safeNormalize(sp.mid - sp.origin, V3(0, 0, -1))
 
-        let st = Stroke(brush: brush, color: color, radius: radius, nib: nib, rainbow: rainbow, order: order)
+        let st = Stroke(brush: brush, color: color, radius: radius, nib: nib, rainbow: rainbow, ramp: ramp, order: order)
         // 点を足す前に形を設定（ブロックの直線補正で使う）
         st.shapeParams = sp
         for i in 0..<count {
@@ -1351,7 +1443,7 @@ extension Stroke {
     /// 同じ見た目のまま、形だけ変えた線を作る
     func reshaped(_ sp: ShapeParams, radius newRadius: Float? = nil) -> Stroke {
         let st = Stroke.shape(sp, brush: brush, color: color, radius: newRadius ?? radius, nib: nib,
-                              rainbow: rainbow, order: order)
+                              rainbow: rainbow, ramp: ramp, order: order)
         st.groupID = groupID
         return st
     }

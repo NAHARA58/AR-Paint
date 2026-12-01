@@ -18,6 +18,9 @@ struct ContentView: View {
     /// 色を変えるパネルで最後に選んだ色
     @State private var recolorPick: Color?
     @State private var recolorRainbow = false
+    @State private var recolorGradient = false
+    /// グラデーションの設定画面
+    @State private var showGradientEditor = false
     @AppStorage("showGuide") private var showGuide = true
     /// 表示言語（変えると画面の文言が切り替わる）
     @AppStorage(Lang.key) private var lang = "ja"
@@ -126,7 +129,13 @@ struct ContentView: View {
             Button(tr("キャンセル", "Cancel"), role: .cancel) {}
         }
         .sheet(isPresented: $showBrushes) {
-            BrushPicker(selected: $paint.brush, color: paint.color, rainbow: paint.rainbow)
+            BrushPicker(selected: $paint.brush, color: paint.color, multi: multiColors)
+        }
+        .sheet(isPresented: $showGradientEditor, onDismiss: {
+            // 調整モードで線の色を変えているときは、設定したグラデーションをそのまま反映
+            if paint.editMode && paint.recolorOpen && recolorGradient { paint.recolorSelectionGradient() }
+        }) {
+            GradientEditor(ramp: $paint.ramp)
         }
     }
 
@@ -334,12 +343,13 @@ struct ContentView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 10) {
                 rainbowSwatch
+                gradientSwatch
                 ForEach(palette.indices, id: \.self) { i in
                     swatch(palette[i])
                 }
                 ColorPicker("", selection: Binding(
                     get: { paint.color },
-                    set: { paint.color = $0; paint.rainbow = false }
+                    set: { paint.color = $0; paint.rainbow = false; paint.gradient = false }
                 ), supportsOpacity: true)
                     .labelsHidden()
                     .frame(width: 34, height: 34)
@@ -418,8 +428,8 @@ struct ContentView: View {
                         .font(.subheadline.weight(.semibold))
                     Spacer()
                     Group {
-                        if paint.rainbow {
-                            LinearGradient(colors: rainbowColors, startPoint: .leading, endPoint: .trailing)
+                        if let mc = multiColors {
+                            LinearGradient(colors: mc, startPoint: .leading, endPoint: .trailing)
                                 .mask(BrushPreview(brush: paint.brush, color: .white))
                         } else {
                             BrushPreview(brush: paint.brush, color: paint.color)
@@ -442,6 +452,8 @@ struct ContentView: View {
                 Circle()
                     .fill(paint.rainbow
                           ? AnyShapeStyle(AngularGradient(colors: rainbowColors, center: .center))
+                          : paint.gradient
+                          ? AnyShapeStyle(LinearGradient(colors: rampColors(paint.ramp), startPoint: .topLeading, endPoint: .bottomTrailing))
                           : AnyShapeStyle(paint.color))
                     // 上限を2倍にしたので、見本の丸は枠に収まるよう控えめに拡大
                     .frame(width: CGFloat(4 + paint.radius * 900),
@@ -551,6 +563,7 @@ struct ContentView: View {
                 HStack(spacing: 10) {
                     Button {
                         recolorRainbow = true
+                        recolorGradient = false
                         recolorPick = nil
                         paint.recolorSelection(.white, rainbow: true)
                     } label: {
@@ -562,11 +575,30 @@ struct ContentView: View {
                             .padding(2)
                     }
                     .accessibilityLabel(tr("レインボー", "Rainbow"))
+                    Button {
+                        if recolorGradient {
+                            showGradientEditor = true
+                        } else {
+                            recolorGradient = true
+                            recolorRainbow = false
+                            recolorPick = nil
+                            paint.recolorSelectionGradient()
+                        }
+                    } label: {
+                        Circle()
+                            .fill(LinearGradient(colors: rampColors(paint.ramp), startPoint: .topLeading, endPoint: .bottomTrailing))
+                            .frame(width: 30, height: 30)
+                            .overlay(Circle().stroke(.white, lineWidth: recolorGradient ? 3 : 1)
+                                .opacity(recolorGradient ? 1 : 0.4))
+                            .padding(2)
+                    }
+                    .accessibilityLabel(tr("グラデーション", "Gradient"))
                     ForEach(palette.indices, id: \.self) { i in
                         let c = palette[i]
-                        let on = !recolorRainbow && recolorPick.map { UIColor($0) == UIColor(c) } == true
+                        let on = !recolorRainbow && !recolorGradient && recolorPick.map { UIColor($0) == UIColor(c) } == true
                         Button {
                             recolorRainbow = false
+                            recolorGradient = false
                             recolorPick = c
                             paint.recolorSelection(c, rainbow: false)
                         } label: {
@@ -581,6 +613,7 @@ struct ContentView: View {
                         get: { recolorPick ?? paint.color },
                         set: {
                             recolorRainbow = false
+                            recolorGradient = false
                             recolorPick = $0
                             paint.recolorSelection($0, rainbow: false)
                         }
@@ -597,8 +630,33 @@ struct ContentView: View {
         .environment(\.colorScheme, .dark)
         .onAppear {
             recolorPick = nil
+            recolorGradient = false
             recolorRainbow = false
         }
+    }
+
+    /// レインボー・グラデーション中の見本の色（単色なら nil）
+    private var multiColors: [Color]? {
+        paint.rainbow ? rainbowColors : paint.gradient ? rampColors(paint.ramp) : nil
+    }
+
+    private func rampColors(_ r: ColorRamp) -> [Color] {
+        r.colors.filter { $0.count >= 3 }.map { Color(red: Double($0[0]), green: Double($0[1]), blue: Double($0[2])) }
+    }
+
+    /// グラデーション：1回タップで選ぶ、選んでいるときにもう1回タップで設定画面
+    private var gradientSwatch: some View {
+        Button {
+            if paint.gradient { showGradientEditor = true } else { paint.gradient = true }
+        } label: {
+            Circle()
+                .fill(LinearGradient(colors: rampColors(paint.ramp), startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 30, height: 30)
+                .overlay(Circle().stroke(.white, lineWidth: paint.gradient ? 3 : 1).opacity(paint.gradient ? 1 : 0.4))
+                .padding(2)
+        }
+        .accessibilityLabel(tr("グラデーション", "Gradient"))
+        .accessibilityAddTraits(paint.gradient ? .isSelected : [])
     }
 
     private var rainbowColors: [Color] {
@@ -621,10 +679,11 @@ struct ContentView: View {
     }
 
     private func swatch(_ c: Color) -> some View {
-        let selected = !paint.rainbow && UIColor(c) == UIColor(paint.color)
+        let selected = !paint.rainbow && !paint.gradient && UIColor(c) == UIColor(paint.color)
         return Button {
             paint.color = c
             paint.rainbow = false
+            paint.gradient = false
         } label: {
             Circle()
                 .fill(c)
@@ -659,8 +718,8 @@ struct ContentView: View {
 struct BrushPicker: View {
     @Binding var selected: Brush
     let color: Color
-    /// レインボー選択中は見本も虹色にする
-    var rainbow = false
+    /// レインボー・グラデーション選択中は見本もその色にする
+    var multi: [Color]? = nil
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Lang.key) private var lang = "ja"
 
@@ -676,9 +735,8 @@ struct BrushPicker: View {
                             .foregroundStyle(.primary)
                         Spacer()
                         Group {
-                            if rainbow {
-                                LinearGradient(colors: [.red, .orange, .yellow, .green, .cyan, .blue, .purple],
-                                               startPoint: .leading, endPoint: .trailing)
+                            if let multi {
+                                LinearGradient(colors: multi, startPoint: .leading, endPoint: .trailing)
                                     .mask(BrushPreview(brush: b, color: .white))
                             } else {
                                 BrushPreview(brush: b, color: color)
@@ -779,5 +837,96 @@ struct PerspectiveGuide: View {
             ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2.5, y: c.y - 2.5, width: 5, height: 5)),
                      with: .color(.white.opacity(0.5)))
         }
+    }
+}
+
+
+/// グラデーションの設定（2〜3色と、色の付き方）
+struct GradientEditor: View {
+    @Binding var ramp: ColorRamp
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage(Lang.key) private var lang = "ja"
+
+    private var colors: [Color] {
+        ramp.colors.filter { $0.count >= 3 }.map { Color(red: Double($0[0]), green: Double($0[1]), blue: Double($0[2])) }
+    }
+
+    private func binding(_ i: Int) -> Binding<Color> {
+        Binding(
+            get: { i < colors.count ? colors[i] : .white },
+            set: { c in
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                let ui = UIColor(c)
+                if !ui.getRed(&r, green: &g, blue: &b, alpha: &a),
+                   let cs = CGColorSpace(name: CGColorSpace.sRGB),
+                   let cg = ui.cgColor.converted(to: cs, intent: .defaultIntent, options: nil),
+                   let comps = cg.components, comps.count >= 3 {
+                    r = comps[0]; g = comps[1]; b = comps[2]
+                }
+                guard i < ramp.colors.count else { return }
+                ramp.colors[i] = [Float(max(0, min(1, r))), Float(max(0, min(1, g))), Float(max(0, min(1, b)))]
+            }
+        )
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 22) {
+                // 見本
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(LinearGradient(colors: ramp.repeating ? colors + colors.reversed().dropFirst() : colors,
+                                         startPoint: .leading, endPoint: .trailing))
+                    .frame(height: 30)
+
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 18) {
+                        ForEach(0..<ramp.colors.count, id: \.self) { i in
+                            ColorPicker("", selection: binding(i), supportsOpacity: false)
+                                .labelsHidden()
+                                .scaleEffect(1.5)
+                                .frame(width: 48, height: 48)
+                        }
+                        Spacer()
+                        Button {
+                            if ramp.colors.count > 2 {
+                                ramp.colors.removeLast()
+                            } else {
+                                // 2色の間の色を足して3色にする
+                                let a = ramp.colors[0], b = ramp.colors[1]
+                                let mid = zip(a, b).map { ($0 + $1) / 2 }
+                                ramp.colors = [a, mid, b]
+                            }
+                        } label: {
+                            Image(systemName: ramp.colors.count > 2 ? "minus" : "plus")
+                                .font(.system(size: 17, weight: .bold))
+                                .frame(width: 40, height: 40)
+                                .background(Color.white.opacity(0.15), in: Circle())
+                        }
+                        .accessibilityLabel(ramp.colors.count > 2 ? tr("2色にする", "Use 2 colors") : tr("3色にする", "Use 3 colors"))
+                    }
+                    Text(tr("丸をタップで色を選ぶ / − で2色、＋で3色", "Tap a circle to pick a color. − for 2 colors, + for 3."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+
+                Picker("", selection: $ramp.repeating) {
+                    Text(tr("線全体で1回", "Once per line")).tag(false)
+                    Text(tr("くり返す", "Repeat")).tag(true)
+                }
+                .pickerStyle(.segmented)
+
+                Spacer()
+            }
+            .padding(20)
+            .navigationTitle(tr("グラデーション", "Gradient"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(tr("完了", "Done")) { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium])
+        .preferredColorScheme(.dark)
     }
 }

@@ -134,7 +134,20 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     @Published var brush: Brush = .brush
     @Published var color: Color = Color(red: 1.0, green: 0.3, blue: 0.55)
     /// レインボー（描いている途中で色が虹色に変わる）
-    @Published var rainbow = false
+    @Published var rainbow = false { didSet { if rainbow { gradient = false } } }
+    /// グラデーション（選んだ2〜3色で色が変わる）
+    @Published var gradient = false { didSet { if gradient { rainbow = false } } }
+    /// グラデーションの色と付き方（次に起動したときも使う）
+    @Published var ramp: ColorRamp = PaintController.loadRamp() {
+        didSet {
+            if let data = try? JSONEncoder().encode(ramp) { UserDefaults.standard.set(data, forKey: "colorRamp") }
+        }
+    }
+    private static func loadRamp() -> ColorRamp {
+        guard let data = UserDefaults.standard.data(forKey: "colorRamp"),
+              let r = try? JSONDecoder().decode(ColorRamp.self, from: data) else { return .default }
+        return r
+    }
     /// 線の太さ（半径・メートル）
     @Published var radius: Double = 0.005
     /// 指からどれだけ先に描くか（メートル）
@@ -185,6 +198,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         let brush: Brush
         let color: UIColor
         let rainbow: Bool
+        let ramp: ColorRamp?
         let radius: Float
         let distance: Float
     }
@@ -213,7 +227,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         case twist(Float)
         case pinchEnd
         case paste
-        case recolor(UIColor, rainbow: Bool)
+        case recolor(UIColor, rainbow: Bool, ramp: ColorRamp?)
         case save
         /// 保存した作品を置く準備（relocalize: 部屋を認識してから元の場所に置く）
         case beginRestore(SavedArtwork, relocalize: Bool)
@@ -471,7 +485,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     func selectVisible() { enqueue(.selectVisible) }
     func makeGroup() { enqueue(.group) }
     /// 選んでいる線（グループ・複数選択はまとめて）の色を変える
-    func recolorSelection(_ c: Color, rainbow: Bool) { enqueue(.recolor(UIColor(c), rainbow: rainbow)) }
+    func recolorSelection(_ c: Color, rainbow: Bool) { enqueue(.recolor(UIColor(c), rainbow: rainbow, ramp: nil)) }
+    /// 選んでいる線を、今のグラデーションにする
+    func recolorSelectionGradient() { enqueue(.recolor(.white, rainbow: true, ramp: ramp)) }
     func ungroup() { enqueue(.ungroup) }
 
     /// 囲んで選択の四角を表示（nil で隠す）
@@ -515,7 +531,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             if editMode {
                 enqueue(.editBegin(last))
             } else if tool == .pen {
-                let s = PenSettings(brush: brush, color: UIColor(color), rainbow: rainbow,
+                let s = PenSettings(brush: brush, color: UIColor(color), rainbow: rainbow || gradient,
+                                    ramp: gradient ? ramp : nil,
                                     radius: Float(radius), distance: Float(distance))
                 if drawMode == .free {
                     enqueue(.beginPen(last, s))
@@ -673,8 +690,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 pendingRestore = nil
             case .paste:
                 if pasteClipboard(ray: ray) { changed = true }
-            case .recolor(let c, let rb):
-                if recolorSelection(c, rainbow: rb) { changed = true }
+            case .recolor(let c, let rb, let rp):
+                if recolorSelection(c, rainbow: rb, ramp: rp) { changed = true }
             case .pinchEnd:
                 if case .pinch = drag?.kind, commitDrag() { changed = true }
             case .undo:
@@ -796,7 +813,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private func beginStroke(_ s: PenSettings, ray: CameraRay) {
         // カリグラフィのペン先は画面に対して45°
         let stroke = Stroke(brush: s.brush, color: s.color, radius: s.radius, nib: nibVector(ray),
-                            rainbow: s.rainbow)
+                            rainbow: s.rainbow, ramp: s.ramp)
         sceneView.scene.rootNode.addChildNode(stroke.node)
         current = stroke
     }
@@ -873,7 +890,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         let sphere = SCNSphere(radius: CGFloat(max(s.radius * 1.3, 0.004)))
         let m = SCNMaterial()
         m.lightingModel = .constant
-        m.diffuse.contents = s.rainbow ? UIColor.red : s.color
+        m.diffuse.contents = s.ramp.map { $0.uiColor(0) } ?? (s.rainbow ? UIColor.red : s.color)
         sphere.materials = [m]
         let n = SCNNode(geometry: sphere)
         n.simdPosition = p
@@ -970,7 +987,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
         let sp = ShapeParams(a: a, b: b, c: c, isCurve: sh.mode == .curve, origin: origin)
         return Stroke.shape(sp, brush: s.brush, color: s.color, radius: s.radius, nib: sh.nib,
-                            rainbow: s.rainbow)
+                            rainbow: s.rainbow, ramp: s.ramp)
     }
 
     // MARK: 調整モード（描画スレッド）
@@ -1442,10 +1459,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     }
 
     /// 選んでいる線の色を変える（形・グループ・重なり順はそのまま）
-    private func recolorSelection(_ color: UIColor, rainbow: Bool) -> Bool {
+    private func recolorSelection(_ color: UIColor, rainbow: Bool, ramp: ColorRamp? = nil) -> Bool {
         let t = editTargets
         guard editing, drag == nil, !t.isEmpty else { return false }
-        let made = t.map { Stroke(recolorOf: $0, color: color, rainbow: rainbow) }
+        let made = t.map { Stroke(recolorOf: $0, color: color, rainbow: rainbow, ramp: ramp) }
         for s in t { s.node.removeFromParentNode() }
         for (o, n) in zip(t, made) {
             if let i = strokes.firstIndex(where: { $0 === o }) { strokes[i] = n } else { strokes.append(n) }
