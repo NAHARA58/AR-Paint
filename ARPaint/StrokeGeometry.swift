@@ -369,7 +369,7 @@ enum BrushMaterials {
         case .ribbon: return [shaded(c, edge: 0.8, spec: 0.45, shininess: 50)]
         case .dots: return [shaded(c, edge: 0.75, spec: 0.3, shininess: 40)]
         case .voxelSimple: return [block(c)]
-        case .voxelMetal: return [metal(c, bright: true)]
+        case .voxelMetal: return [blockMetalStrong(c)]
         case .voxel:
             return [block(c),
                     block(c.blended(with: .black, amount: 0.12)),
@@ -479,6 +479,20 @@ enum BrushMaterials {
         m.fresnelExponent = 0
         m.transparency = 1
         m.writesToDepthBuffer = true
+        m.isDoubleSided = true
+        return m
+    }
+
+    /// ブロック（メタリック）用：面ごとの明暗をはっきりさせた金属
+    private static func blockMetalStrong(_ c: UIColor) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .blinn
+        m.diffuse.contents = c.blended(with: .black, amount: 0.75)
+        m.specular.contents = UIColor.white
+        m.shininess = 120
+        m.reflective.contents = MetalEnvironment.blockCubeMap(tint: c)
+        m.reflective.intensity = 1.0
+        m.fresnelExponent = 0
         m.isDoubleSided = true
         return m
     }
@@ -596,6 +610,39 @@ enum MetalEnvironment {
     }
 
     private static let size = CGSize(width: 128, height: 128)
+
+    /// ブロック用の映り込み：面ごとに明るさを大きく変え、斜めの光の筋を入れる
+    /// （+X, -X, +Y, -Y, +Z, -Z）
+    static func blockCubeMap(tint c: UIColor) -> [UIImage] {
+        [face(c, tone: 0.45, band: 0.95),    // +X 明るい横
+         face(c, tone: -0.55, band: 0.35),   // -X 暗い横
+         face(c, tone: 0.8, band: 1.0),      // 上：とても明るい
+         face(c, tone: -0.85, band: 0.15),   // 下：とても暗い
+         face(c, tone: 0.15, band: 0.85),    // +Z 中くらい
+         face(c, tone: -0.35, band: 0.5)]    // -Z やや暗い
+    }
+
+    /// tone: プラスで白に、マイナスで黒に寄せる。band: 斜めの光の筋の強さ
+    private static func face(_ c: UIColor, tone: CGFloat, band: CGFloat) -> UIImage {
+        func shade(_ t: CGFloat) -> UIColor {
+            t >= 0 ? c.blended(with: .white, amount: t) : c.blended(with: .black, amount: -t)
+        }
+        return UIGraphicsImageRenderer(size: size).image { ctx in
+            let stops: [(CGFloat, UIColor)] = [
+                (0.00, shade(tone - 0.15)),
+                (0.38, shade(tone)),
+                (0.46, shade(min(1, tone + band))),
+                (0.52, shade(tone + band * 0.4)),
+                (0.70, shade(tone - 0.25)),
+                (1.00, shade(tone - 0.4)),
+            ]
+            let colors = stops.map { $0.1.cgColor } as CFArray
+            guard let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors,
+                                        locations: stops.map { $0.0 }) else { return }
+            ctx.cgContext.drawLinearGradient(grad, start: .zero,
+                                             end: CGPoint(x: size.width, y: size.height), options: [])
+        }
+    }
 
     private static func solid(_ color: UIColor) -> UIImage {
         UIGraphicsImageRenderer(size: size).image { ctx in
