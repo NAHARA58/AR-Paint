@@ -261,10 +261,20 @@ struct ContentView: View {
                     Button {
                         panelOpen.toggle()
                     } label: {
-                        Image(systemName: panelOpen ? "chevron.down" : "slider.horizontal.3")
-                            .font(.system(size: 16, weight: .semibold))
-                            .frame(width: 36, height: 32)
+                        if panelOpen {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 16, weight: .semibold))
+                                .frame(width: 36, height: 32)
+                        } else {
+                            // 閉じているときは「＾」ボタン（説明文の表示ボタンと同じ見た目）
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 18, weight: .semibold))
+                                .frame(width: 44, height: 40)
+                                .background(Color.white.opacity(0.12),
+                                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
                     }
+                    .accessibilityLabel(panelOpen ? tr("パネルを閉じる", "Collapse panel") : tr("パネルを開く", "Expand panel"))
                     .foregroundStyle(.white)
                     .frame(maxWidth: .infinity, alignment: .trailing)
                 }
