@@ -267,7 +267,9 @@ enum BrushMaterials {
                 let total = max(0.02, m.transparency * alpha)
                 m.transparency = 1
                 m.writesToDepthBuffer = false
-                m.shaderModifiers = [.fragment: "#pragma transparent\n#pragma body\n_output.color *= \(total);"]
+                // 明るさをそろえるシェーダーがあれば、その後ろに透かす処理をつなげる
+                let base = m.shaderModifiers?[.fragment] ?? ""
+                m.shaderModifiers = [.fragment: "#pragma transparent\n#pragma body\n" + base + "\n_output.color *= \(total);"]
             }
             return ms
         }
@@ -297,7 +299,7 @@ enum BrushMaterials {
                         lambert(UIColor(white: 1.0, alpha: 1))]
             case .brush, .calligraphyBrush, .ribbon, .dots, .pencil:
                 // 陰影つきのブラシは虹色が暗く見えるので、陰影を少し残して明るくする
-                let ms = make(brush, w)
+                let ms = [rainbowLit(brush, w)]
                 for m in ms {
                     if brush == .ribbon { m.metalness.contents = 0.15 }
                     if brush == .pencil {
@@ -310,30 +312,44 @@ enum BrushMaterials {
                     ]
                 }
                 return ms
+            case .voxelSimple: return [lambert(w)]
             default: return make(brush, w)
             }
         }
+        // 陰影つきのブラシは周りの明るさで暗くなり、白がグレーに見えてしまうので、
+        // 正面から見たときに選んだ色そのままの明るさになるようにシェーダーで陰影を付ける
         switch brush {
-        case .brush: return [pbr(c, 0.35, 0.05)]
-        case .metallic: return [metal(c)]
+        case .brush: return [shaded(c, edge: 0.8, spec: 0.25, shininess: 30)]
+        case .metallic: return [metal(c, bright: true)]
         case .sumi: return [flat(c, 1, depthWrite: true)]
-        case .calligraphyBrush: return [pbr(c, 0.5, 0)]
+        case .calligraphyBrush: return [shaded(c, edge: 0.82, spec: 0.12, shininess: 20)]
         case .airbrush: return [flat(c, 0.8, depthWrite: false)]
         case .marker: return [flat(c, 0.85, depthWrite: false)]
-        case .pencil: return [pbr(c.blended(with: UIColor(white: 0.25, alpha: 1), amount: 0.35), 0.6, 0.45)]
+        case .pencil: return [shaded(c, edge: 0.78, spec: 0.35, shininess: 40)]
         case .watercolor: return [flat(c, 0.3, depthWrite: false), flat(c, 0.13, depthWrite: false)]
         case .neon:
             let glow = flat(c, 0.35, depthWrite: false)
             glow.blendMode = .add
             return [flat(c.blended(with: .white, amount: 0.55), 1, depthWrite: true), glow]
-        case .ribbon: return [pbr(c, 0.2, 0.5)]
-        case .dots: return [pbr(c, 0.3, 0.1)]
-        case .voxelSimple: return [lambert(c)]
-        case .voxelMetal: return [metal(c)]
+        case .ribbon: return [shaded(c, edge: 0.8, spec: 0.45, shininess: 50)]
+        case .dots: return [shaded(c, edge: 0.75, spec: 0.3, shininess: 40)]
+        case .voxelSimple: return [block(c)]
+        case .voxelMetal: return [metal(c, bright: true)]
         case .voxel:
-            return [lambert(c),
-                    lambert(c.blended(with: .black, amount: 0.12)),
-                    lambert(c.blended(with: .white, amount: 0.12))]
+            return [block(c),
+                    block(c.blended(with: .black, amount: 0.12)),
+                    block(c.blended(with: .white, amount: 0.12))]
+        }
+    }
+
+    /// レインボー用の陰影つき材質（単色は shaded に変えたので、レインボーは従来どおりの材質を使う）
+    private static func rainbowLit(_ brush: Brush, _ w: UIColor) -> SCNMaterial {
+        switch brush {
+        case .calligraphyBrush: return pbr(w, 0.5, 0)
+        case .pencil: return pbr(w, 0.6, 0.45)
+        case .ribbon: return pbr(w, 0.2, 0.5)
+        case .dots: return pbr(w, 0.3, 0.1)
+        default: return pbr(w, 0.35, 0.05)
         }
     }
 
@@ -355,14 +371,16 @@ enum BrushMaterials {
 
     /// 不透明でくっきり光る金属。周りの映り込みはカメラ映像ではなく、
     /// 色に合わせて作ったスタジオ風の景色を使う
-    private static func metal(_ c: UIColor, rainbow: Bool = false) -> SCNMaterial {
+    /// bright: 単色のとき。暗い部分を浅くして、ほかのブラシと明るさをそろえる
+    private static func metal(_ c: UIColor, rainbow: Bool = false, bright: Bool = false) -> SCNMaterial {
         let m = SCNMaterial()
         m.lightingModel = .blinn
         // レインボーは頂点カラーが diffuse に掛かるので、色が見えるよう明るめに
-        m.diffuse.contents = rainbow ? UIColor(white: 0.75, alpha: 1) : c.blended(with: .black, amount: 0.7)
+        m.diffuse.contents = rainbow ? UIColor(white: 0.75, alpha: 1)
+            : c.blended(with: .black, amount: bright ? 0.35 : 0.7)
         m.specular.contents = UIColor.white
         m.shininess = 80
-        m.reflective.contents = MetalEnvironment.cubeMap(tint: c)
+        m.reflective.contents = MetalEnvironment.cubeMap(tint: c, darkness: bright ? 0.5 : 1)
         m.reflective.intensity = rainbow ? 0.35 : 1.0
         m.fresnelExponent = 0
         m.transparency = 1
@@ -421,6 +439,37 @@ enum BrushMaterials {
         return m
     }
 
+    /// 周りの明るさに左右されない陰影。正面を向いた面は選んだ色そのもの、
+    /// 縁にいくほど edge 倍まで暗くなり、ハイライトを少し足す
+    private static func shaded(_ c: UIColor, edge: Float, spec: Float, shininess: Float) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = c
+        m.isDoubleSided = true
+        m.shaderModifiers = [.fragment: """
+        float3 sn = normalize(_surface.normal);
+        float3 sv = normalize(_surface.view);
+        if (dot(sn, sv) < 0.0) { sn = -sn; }
+        float facing = clamp(dot(sn, sv), 0.0, 1.0);
+        float hl = pow(max(dot(reflect(-sv, sn), normalize(float3(0.3, 0.8, 0.5))), 0.0), \(shininess));
+        _output.color.rgb = _surface.diffuse.rgb * (\(edge) + \(1 - edge) * facing) + float3(hl * \(spec));
+        """]
+        return m
+    }
+
+    /// ブロック用：面の向き（上・横・下）で決まった明るさにする。上の面が選んだ色そのもの
+    private static func block(_ c: UIColor) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = c
+        m.shaderModifiers = [.fragment: """
+        float3 wn = normalize((scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz);
+        float shade = clamp(0.88 + 0.12 * wn.y + 0.05 * wn.x, 0.0, 1.0);
+        _output.color.rgb = _surface.diffuse.rgb * shade;
+        """]
+        return m
+    }
+
     private static func lambert(_ c: UIColor) -> SCNMaterial {
         let m = SCNMaterial()
         m.lightingModel = .lambert
@@ -444,10 +493,11 @@ enum BrushMaterials {
 
 enum MetalEnvironment {
     /// +X, -X, +Y, -Y, +Z, -Z の6面
-    static func cubeMap(tint c: UIColor) -> [UIImage] {
-        let side = sideImage(c)
+    /// darkness: 暗い部分の濃さ（1 = 元の濃さ、小さいほど明るい）
+    static func cubeMap(tint c: UIColor, darkness k: CGFloat = 1) -> [UIImage] {
+        let side = sideImage(c, k)
         let top = solid(c.blended(with: .white, amount: 0.75))
-        let bottom = solid(c.blended(with: .black, amount: 0.85))
+        let bottom = solid(c.blended(with: .black, amount: 0.85 * k))
         return [side, side, top, bottom, side, side]
     }
 
@@ -461,17 +511,17 @@ enum MetalEnvironment {
     }
 
     /// 上が明るく、地平線あたりに強いハイライト、下が暗い
-    private static func sideImage(_ c: UIColor) -> UIImage {
+    private static func sideImage(_ c: UIColor, _ k: CGFloat) -> UIImage {
         UIGraphicsImageRenderer(size: size).image { ctx in
             let stops: [(CGFloat, UIColor)] = [
                 (0.00, c.blended(with: .white, amount: 0.55)),
-                (0.30, c.blended(with: .black, amount: 0.25)),
+                (0.30, c.blended(with: .black, amount: 0.25 * k)),
                 (0.42, c.blended(with: .white, amount: 0.92)),
                 (0.48, c.blended(with: .white, amount: 0.6)),
-                (0.56, c.blended(with: .black, amount: 0.55)),
-                (0.75, c.blended(with: .black, amount: 0.8)),
+                (0.56, c.blended(with: .black, amount: 0.55 * k)),
+                (0.75, c.blended(with: .black, amount: 0.8 * k)),
                 (0.86, c.blended(with: .white, amount: 0.2)),
-                (1.00, c.blended(with: .black, amount: 0.85)),
+                (1.00, c.blended(with: .black, amount: 0.85 * k)),
             ]
             let colors = stops.map { $0.1.cgColor } as CFArray
             let locations = stops.map { $0.0 }
