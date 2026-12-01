@@ -82,7 +82,7 @@ struct ContentView: View {
                     .allowsHitTesting(false)
                 } else if let msg = paint.trackingMessage {
                     pill(msg, icon: "viewfinder")
-                } else if paint.editMode {
+                } else if paint.editMode && !paint.hasSelection {
                     pill(tr("線をタップして選択", "Tap a line to select it"), icon: "hand.point.up.left")
                 } else if paint.tool == .pen && paint.drawMode != .free {
                     pill(shapeHint, icon: "hand.tap")
