@@ -175,7 +175,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// 保存した作品を元の場所に戻すため、部屋を認識している途中か
     @Published private(set) var restoring = false
     @Published private(set) var hasStrokes = false
-    @Published private(set) var trackingMessage: String?
+    /// 位置の認識が不安定なときの案内（日本語・英語の組。表示するときに今の言語にする）
+    @Published private var trackingText: (ja: String, en: String)?
+    /// 言語を切り替えたときも、その場で表示が変わるように読むたびに訳す
+    var trackingMessage: String? { trackingText.map { tr($0.ja, $0.en) } }
     @Published var toast: String?
     @Published private(set) var isRecording = false
     @Published private(set) var recordingSeconds = 0
@@ -383,7 +386,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     func start() {
         guard ARWorldTrackingConfiguration.isSupported else {
-            trackingMessage = tr("この端末はARに対応していません", "This device doesn't support AR")
+            trackingText = ("この端末はARに対応していません", "This device doesn't support AR")
             return
         }
         sceneView.session.run(makeConfig())
@@ -2096,22 +2099,22 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     // MARK: ARSessionObserver
 
     func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
-        let message: String?
+        let message: (ja: String, en: String)?
         switch camera.trackingState {
         case .normal:
             message = nil
         case .notAvailable:
-            message = tr("トラッキングできません", "Tracking unavailable")
+            message = ("トラッキングできません", "Tracking unavailable")
         case .limited(let reason):
             switch reason {
-            case .initializing: message = tr("準備中… スマホをゆっくり動かしてください", "Getting ready… move your phone slowly")
-            case .excessiveMotion: message = tr("動きが速すぎます", "Moving too fast")
-            case .insufficientFeatures: message = tr("もっと模様のある場所を映してください", "Point at a surface with more detail")
-            case .relocalizing: message = tr("位置を再認識しています", "Relocalizing…")
-            @unknown default: message = tr("トラッキングが不安定です", "Tracking is unstable")
+            case .initializing: message = ("準備中… スマホをゆっくり動かしてください", "Getting ready… move your phone slowly")
+            case .excessiveMotion: message = ("動きが速すぎます", "Moving too fast")
+            case .insufficientFeatures: message = ("もっと模様のある場所を映してください", "Point at a surface with more detail")
+            case .relocalizing: message = ("位置を再認識しています", "Relocalizing…")
+            @unknown default: message = ("トラッキングが不安定です", "Tracking is unstable")
             }
         }
-        DispatchQueue.main.async { self.trackingMessage = message }
+        DispatchQueue.main.async { self.trackingText = message }
     }
 
     func sessionWasInterrupted(_ session: ARSession) {
