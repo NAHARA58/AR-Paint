@@ -1069,7 +1069,10 @@ final class Stroke {
         case .pencil:
             var m = mesh()
             let pr = max(r * 0.32, 0.0007)
-            m.addTube(pts, f, range, sides: 5, noise: 0.3, seed: seed, radius: { pr * taper($0, 0.5, 4) })
+            // 直線・曲線モードの線はざらつき（太さの揺れ）を付けず、まっすぐきれいに
+            let pencilNoise: Float = shapeParams == nil ? 0.3 : 0
+            m.addTube(pts, f, range, sides: shapeParams == nil ? 5 : 8, noise: pencilNoise, seed: seed,
+                      radius: { pr * taper($0, 0.5, 4) })
             emit(m, 0)
 
         case .watercolor:
