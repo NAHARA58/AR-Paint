@@ -714,6 +714,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             }
             if !multiSel.isEmpty {
                 multiSel = multiSel.filter { s in strokes.contains { $0 === s } }
+                if multiSel.count == 1 {
+                    selected = multiSel[0]
+                    multiSel = []
+                }
             }
         }
         publishSelection()
@@ -1078,6 +1082,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                     multiSel.remove(at: i)
                 } else {
                     multiSel.append(b)
+                }
+                // 残り1本になったら、ふつうの1本選択にする
+                if multiSel.count == 1 {
+                    selected = multiSel[0]
+                    multiSel = []
                 }
             } else {
                 selected = b
@@ -1876,13 +1885,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             n.simdScale = V3(repeating: max(0.05, simd_distance(ends[i], ray.origin)) * 0.035)
         }
 
-        // 複数選択・グループ選択中は、選んでいない線を薄くして、選んだ線を目立たせる
-        let highlight: [Stroke] = !multiSel.isEmpty ? multiSel : selectedGroup
-        let dim = editing && !highlight.isEmpty
-        for s in strokes {
-            let want: CGFloat = (!dim || highlight.contains { $0 === s }) ? 1 : 0.3
-            if s.node.opacity != want { s.node.opacity = want }
-        }
+        // 選んでいない線は薄くしない（選んだ線は両端の〇で分かる）
+        for s in strokes where s.node.opacity != 1 { s.node.opacity = 1 }
     }
 
     private func undoLast() {
