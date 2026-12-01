@@ -17,6 +17,8 @@ struct ContentView: View {
     @State private var recolorPick: Color?
     @State private var recolorRainbow = false
     @AppStorage("showGuide") private var showGuide = true
+    /// 表示言語（変えると画面の文言が切り替わる）
+    @AppStorage(Lang.key) private var lang = "ja"
 
     private let palette: [Color] = [
         Color(red: 1.0, green: 0.3, blue: 0.55),
@@ -44,15 +46,20 @@ struct ContentView: View {
 
             VStack(spacing: 12) {
                 topBar
+                HStack {
+                    languageButton
+                    Spacer()
+                }
+                .padding(.top, -4)
                 if paint.restoring {
                     // 保存した作品を元の場所に戻すため、部屋を認識している途中
                     VStack(spacing: 10) {
-                        Label("保存したときの場所を、ゆっくり見回してください", systemImage: "viewfinder")
+                        Label(tr("保存したときの場所を、ゆっくり見回してください", "Slowly look around the place where you saved it"), systemImage: "viewfinder")
                             .font(.subheadline.weight(.medium))
                         HStack(spacing: 10) {
-                            Button("目の前に置く") { paint.placeSavedInFront() }
+                            Button(tr("目の前に置く", "Place in front")) { paint.placeSavedInFront() }
                                 .buttonStyle(.borderedProminent)
-                            Button("やめる") { paint.cancelRestore() }
+                            Button(tr("やめる", "Cancel")) { paint.cancelRestore() }
                                 .buttonStyle(.bordered)
                                 .tint(.white)
                         }
@@ -74,11 +81,11 @@ struct ContentView: View {
                 } else if let msg = paint.trackingMessage {
                     pill(msg, icon: "viewfinder")
                 } else if paint.editMode {
-                    pill("線をタップして選択", icon: "hand.point.up.left")
+                    pill(tr("線をタップして選択", "Tap a line to select it"), icon: "hand.point.up.left")
                 } else if paint.tool == .pen && paint.drawMode != .free {
                     pill(shapeHint, icon: "hand.tap")
                 } else if !paint.hasStrokes {
-                    pill("画面をなぞって空間に描こう", icon: "hand.draw")
+                    pill(tr("画面をなぞって空間に描こう", "Trace the screen to draw in space"), icon: "hand.draw")
                 }
                 Spacer()
                 if let toast = paint.toast {
@@ -106,15 +113,15 @@ struct ContentView: View {
             paint.start()
         }
         .onDisappear { paint.pause() }
-        .confirmationDialog("すべての線を消しますか？", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("すべて消す", role: .destructive) { paint.clear() }
-            Button("消して位置もリセット", role: .destructive) { paint.resetWorld() }
-            Button("キャンセル", role: .cancel) {}
+        .confirmationDialog(tr("すべての線を消しますか？", "Erase all lines?"), isPresented: $confirmClear, titleVisibility: .visible) {
+            Button(tr("すべて消す", "Erase all"), role: .destructive) { paint.clear() }
+            Button(tr("消して位置もリセット", "Erase and reset position"), role: .destructive) { paint.resetWorld() }
+            Button(tr("キャンセル", "Cancel"), role: .cancel) {}
         }
-        .confirmationDialog("今の作品は消えます。保存した作品を開きますか？", isPresented: $confirmOpen,
+        .confirmationDialog(tr("今の作品は消えます。保存した作品を開きますか？", "Your current artwork will be cleared. Open the saved artwork?"), isPresented: $confirmOpen,
                             titleVisibility: .visible) {
-            Button("開く", role: .destructive) { paint.openSaved() }
-            Button("キャンセル", role: .cancel) {}
+            Button(tr("開く", "Open"), role: .destructive) { paint.openSaved() }
+            Button(tr("キャンセル", "Cancel"), role: .cancel) {}
         }
         .sheet(isPresented: $showBrushes) {
             BrushPicker(selected: $paint.brush, color: paint.color, rainbow: paint.rainbow)
@@ -123,9 +130,9 @@ struct ContentView: View {
 
     private var shapeHint: String {
         switch paint.shapeStage {
-        case 0: return "始点をタップ"
-        case 1: return "終点をタップ"
-        default: return "曲がりを調整して「確定」"
+        case 0: return tr("始点をタップ", "Tap the start point")
+        case 1: return tr("終点をタップ", "Tap the end point")
+        default: return tr("曲がりを調整して「確定」", "Adjust the bend, then tap Done")
         }
     }
 
@@ -146,19 +153,38 @@ struct ContentView: View {
         }
     }
 
+    /// 日本語 ⇄ English の切り替え
+    private var languageButton: some View {
+        Button {
+            lang = lang == "en" ? "ja" : "en"
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "globe")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(lang == "en" ? "English" : "日本語")
+                    .font(.system(size: 13, weight: .semibold))
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 11)
+            .frame(height: 30)
+            .background(.ultraThinMaterial, in: Capsule())
+        }
+        .accessibilityLabel(tr("言語を切り替える", "Switch language"))
+    }
+
     /// 一時保存・再開
     private var saveMenu: some View {
         Menu {
             Button {
                 paint.saveArtwork()
             } label: {
-                Label("一時保存", systemImage: "square.and.arrow.down")
+                Label(tr("一時保存", "Save"), systemImage: "square.and.arrow.down")
             }
             .disabled(!paint.hasStrokes)
             Button {
                 if paint.hasStrokes { confirmOpen = true } else { paint.openSaved() }
             } label: {
-                Label("保存した作品を開く", systemImage: "folder")
+                Label(tr("保存した作品を開く", "Open saved artwork"), systemImage: "folder")
             }
             .disabled(!paint.hasSave)
         } label: {
@@ -168,7 +194,7 @@ struct ContentView: View {
                 .frame(width: 44, height: 44)
                 .background(.ultraThinMaterial, in: Circle())
         }
-        .accessibilityLabel("保存・再開")
+        .accessibilityLabel(tr("保存・再開", "Save and open"))
     }
 
     private var guideButton: some View {
@@ -187,7 +213,7 @@ struct ContentView: View {
                     }
                 }
         }
-        .accessibilityLabel(showGuide ? "補助線を隠す" : "補助線を表示")
+        .accessibilityLabel(showGuide ? tr("補助線を隠す", "Hide guide") : tr("補助線を表示", "Show guide"))
     }
 
     private var recordButton: some View {
@@ -200,7 +226,7 @@ struct ContentView: View {
                 .frame(width: 44, height: 44)
                 .background(.ultraThinMaterial, in: Circle())
         }
-        .accessibilityLabel(paint.isRecording ? "録画を止める" : "録画する")
+        .accessibilityLabel(paint.isRecording ? tr("録画を止める", "Stop recording") : tr("録画する", "Record"))
     }
 
     // MARK: 下部パネル
@@ -210,15 +236,15 @@ struct ContentView: View {
             ZStack {
                 // ペン・消しゴム・手（調整）を中央にそろえて表示
                 HStack(spacing: 8) {
-                    modeButton("pencil", selected: !paint.editMode && paint.tool == .pen, label: "ペン") {
+                    modeButton("pencil", selected: !paint.editMode && paint.tool == .pen, label: tr("ペン", "Pen")) {
                         paint.editMode = false
                         paint.tool = .pen
                     }
-                    modeButton("eraser", selected: !paint.editMode && paint.tool == .eraser, label: "消しゴム") {
+                    modeButton("eraser", selected: !paint.editMode && paint.tool == .eraser, label: tr("消しゴム", "Eraser")) {
                         paint.editMode = false
                         paint.tool = .eraser
                     }
-                    modeButton("hand.point.up.left.fill", selected: paint.editMode, label: "調整モード") {
+                    modeButton("hand.point.up.left.fill", selected: paint.editMode, label: tr("調整モード", "Edit mode")) {
                         paint.editMode = true
                     }
                 }
@@ -240,16 +266,16 @@ struct ContentView: View {
             if paint.editMode {
                 // まとめて選択・グループ
                 HStack(spacing: 8) {
-                    editActionButton("グループ化", icon: "square.on.square", enabled: paint.multiSelectCount >= 2) {
+                    editActionButton(tr("グループ化", "Group"), icon: "square.on.square", enabled: paint.multiSelectCount >= 2) {
                         paint.makeGroup()
                     }
-                    editActionButton("グループ解除", icon: "square.dashed", enabled: paint.groupSelected) {
+                    editActionButton(tr("グループ解除", "Ungroup"), icon: "square.dashed", enabled: paint.groupSelected) {
                         paint.ungroup()
                     }
                 }
                 Text(paint.multiSelectCount >= 2
-                     ? "\(paint.multiSelectCount)本を選択中。タップで足したり外したりできます。「グループ化」すると、まとめて移動・回転・拡大縮小・コピー・削除できます。"
-                     : "線をタップすると〇と操作アイコンが出ます。何もない所をドラッグして四角で囲むと、まとめて選べます。アイコンは左から 横回転・縦回転・立体回転・コピー・ペースト・削除です。")
+                     ? tr("\(paint.multiSelectCount)本を選択中。タップで足したり外したりできます。「グループ化」すると、まとめて移動・回転・拡大縮小・コピー・削除できます。", "\(paint.multiSelectCount) lines selected. Tap to add or remove. Group them to move, rotate, resize, copy or delete together.")
+                     : tr("線をタップすると〇と操作アイコンが出ます。何もない所をドラッグして四角で囲むと、まとめて選べます。アイコンは左から 横回転・縦回転・立体回転・コピー・ペースト・削除です。", "Tap a line to show its handles and icons. Drag on an empty spot to draw a box and select several lines. Icons from left: spin, flip, tilt, copy, paste, delete."))
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -291,7 +317,7 @@ struct ContentView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(mode.rawValue)
+                .accessibilityLabel(mode.label)
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
@@ -307,7 +333,7 @@ struct ContentView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 44)
                 Slider(value: $paint.bend, in: -80...80, step: 1)
-                Text("曲がり")
+                Text(tr("曲がり", "Bend"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(width: 40)
@@ -317,7 +343,7 @@ struct ContentView: View {
                     Button {
                         paint.cancelShape()
                     } label: {
-                        Text("やめる").frame(maxWidth: .infinity)
+                        Text(tr("やめる", "Cancel")).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.bordered)
                     .tint(.white)
@@ -325,7 +351,7 @@ struct ContentView: View {
                     Button {
                         paint.confirmCurve()
                     } label: {
-                        Text("確定").frame(maxWidth: .infinity)
+                        Text(tr("確定", "Done")).frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                 }
@@ -387,7 +413,7 @@ struct ContentView: View {
                            height: CGFloat(4 + paint.radius * 900))
                     .frame(width: 44, height: 40)
                 Slider(value: $paint.radius, in: 0.0015...0.04)
-                Text("太さ")
+                Text(tr("太さ", "Size"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(width: 34)
@@ -402,7 +428,7 @@ struct ContentView: View {
                 VStack(spacing: 2) {
                     DepthArrowIcon()
                         .frame(width: 34, height: 26)
-                    Text("奥行")
+                    Text(tr("奥行", "Depth"))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -413,7 +439,7 @@ struct ContentView: View {
 
     private var eraserControls: some View {
         VStack(spacing: 14) {
-            Text("消したい線を指でなぞってください")
+            Text(tr("消したい線を指でなぞってください", "Trace over the lines you want to erase"))
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -423,7 +449,7 @@ struct ContentView: View {
                     .frame(width: CGFloat(paint.eraserSize * 0.6), height: CGFloat(paint.eraserSize * 0.6))
                     .frame(width: 44, height: 40)
                 Slider(value: $paint.eraserSize, in: 12...70)
-                Text("大きさ")
+                Text(tr("大きさ", "Size"))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(width: 40)
@@ -473,7 +499,7 @@ struct ContentView: View {
     private var recolorPanel: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Label("選んだ線の色を変える", systemImage: "paintpalette.fill")
+                Label(tr("選んだ線の色を変える", "Change color of selected lines"), systemImage: "paintpalette.fill")
                     .font(.subheadline.weight(.semibold))
                 Spacer()
                 Button {
@@ -484,7 +510,7 @@ struct ContentView: View {
                         .frame(width: 30, height: 30)
                         .background(Color.white.opacity(0.15), in: Circle())
                 }
-                .accessibilityLabel("閉じる")
+                .accessibilityLabel(tr("閉じる", "Close"))
             }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 10) {
@@ -500,7 +526,7 @@ struct ContentView: View {
                                 .opacity(recolorRainbow ? 1 : 0.4))
                             .padding(2)
                     }
-                    .accessibilityLabel("レインボー")
+                    .accessibilityLabel(tr("レインボー", "Rainbow"))
                     ForEach(palette.indices, id: \.self) { i in
                         let c = palette[i]
                         let on = !recolorRainbow && recolorPick.map { UIColor($0) == UIColor(c) } == true
@@ -555,7 +581,7 @@ struct ContentView: View {
                 .overlay(Circle().stroke(.white, lineWidth: paint.rainbow ? 3 : 1).opacity(paint.rainbow ? 1 : 0.4))
                 .padding(2)
         }
-        .accessibilityLabel("レインボー")
+        .accessibilityLabel(tr("レインボー", "Rainbow"))
         .accessibilityAddTraits(paint.rainbow ? .isSelected : [])
     }
 
@@ -601,6 +627,7 @@ struct BrushPicker: View {
     /// レインボー選択中は見本も虹色にする
     var rainbow = false
     @Environment(\.dismiss) private var dismiss
+    @AppStorage(Lang.key) private var lang = "ja"
 
     var body: some View {
         NavigationStack {
@@ -627,7 +654,7 @@ struct BrushPicker: View {
                 }
                 .listRowBackground(b == selected ? Color.accentColor.opacity(0.2) : Color(.secondarySystemGroupedBackground))
             }
-            .navigationTitle("ブラシ")
+            .navigationTitle(tr("ブラシ", "Brushes"))
             .navigationBarTitleDisplayMode(.inline)
         }
         .presentationDetents([.medium, .large])
@@ -687,7 +714,7 @@ struct DepthArrowIcon: View {
             line([p(11, 9), p(14, 5.5), p(17, 9)], 2.4)
             line([p(7.5, 28), p(14, 35), p(20.5, 28)], 3)
         }
-        .accessibilityLabel("奥行き")
+        .accessibilityLabel(tr("奥行き", "Depth"))
     }
 }
 

@@ -23,21 +23,21 @@ enum Brush: String, CaseIterable, Identifiable {
 
     var name: String {
         switch self {
-        case .brush: return "ブラシ"
-        case .metallic: return "メタリック"
-        case .sumi: return "毛筆"
-        case .calligraphyBrush: return "カリグラフィ ブラシ"
-        case .airbrush: return "エアブラシ"
-        case .marker: return "マーカー"
-        case .pencil: return "鉛筆"
-        case .crayon: return "クレヨン"
-        case .watercolor: return "水彩ブラシ"
-        case .neon: return "ネオン"
-        case .ribbon: return "リボン"
-        case .dots: return "ドット"
-        case .voxelSimple: return "ブロック（シンプル）"
-        case .voxel: return "ブロック（ランダム）"
-        case .voxelMetal: return "ブロック（メタリック）"
+        case .brush: return tr("ブラシ", "Brush")
+        case .metallic: return tr("メタリック", "Metallic")
+        case .sumi: return tr("毛筆", "Ink brush")
+        case .calligraphyBrush: return tr("カリグラフィ ブラシ", "Calligraphy brush")
+        case .airbrush: return tr("エアブラシ", "Airbrush")
+        case .marker: return tr("マーカー", "Marker")
+        case .pencil: return tr("鉛筆", "Pencil")
+        case .crayon: return tr("クレヨン", "Crayon")
+        case .watercolor: return tr("水彩ブラシ", "Watercolor")
+        case .neon: return tr("ネオン", "Neon")
+        case .ribbon: return tr("リボン", "Ribbon")
+        case .dots: return tr("ドット", "Dots")
+        case .voxelSimple: return tr("ブロック（シンプル）", "Blocks (simple)")
+        case .voxel: return tr("ブロック（ランダム）", "Blocks (random)")
+        case .voxelMetal: return tr("ブロック（メタリック）", "Blocks (metallic)")
         }
     }
 }

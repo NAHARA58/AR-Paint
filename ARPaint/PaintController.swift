@@ -4,16 +4,23 @@ import SwiftUI
 import UIKit
 
 enum Tool: String, CaseIterable, Identifiable {
-    case pen = "ペン"
-    case eraser = "消しゴム"
+    case pen
+    case eraser
     var id: String { rawValue }
 }
 
 enum DrawMode: String, CaseIterable, Identifiable {
-    case free = "フリー"
-    case line = "直線"
-    case curve = "曲線"
+    case free
+    case line
+    case curve
     var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .free: return tr("フリー", "Freehand")
+        case .line: return tr("直線", "Line")
+        case .curve: return tr("曲線", "Curve")
+        }
+    }
 }
 
 /// タッチを遅延なく直接受け取る ARSCNView
@@ -362,7 +369,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     func start() {
         guard ARWorldTrackingConfiguration.isSupported else {
-            trackingMessage = "この端末はARに対応していません"
+            trackingMessage = tr("この端末はARに対応していません", "This device doesn't support AR")
             return
         }
         sceneView.session.run(makeConfig())
@@ -382,7 +389,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private func startRecording() {
         guard let device = sceneView.device,
               let rec = VideoRecorder(device: device, scene: sceneView.scene, viewSize: sceneView.bounds.size) else {
-            showToast("録画を開始できませんでした")
+            showToast(tr("録画を開始できませんでした", "Couldn't start recording"))
             return
         }
         lock.lock(); recorder = rec; lock.unlock()
@@ -400,15 +407,15 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         recordTimer = nil
         isRecording = false
         guard let rec else { return }
-        showToast("動画を保存しています…")
+        showToast(tr("動画を保存しています…", "Saving video…"))
         rec.stop { [weak self] url in
             guard let url else {
-                DispatchQueue.main.async { self?.showToast("動画を保存できませんでした") }
+                DispatchQueue.main.async { self?.showToast(tr("動画を保存できませんでした", "Couldn't save the video")) }
                 return
             }
             VideoRecorder.saveToPhotos(url) { ok in
                 DispatchQueue.main.async {
-                    self?.showToast(ok ? "動画を写真に保存しました" : "写真への保存が許可されていません")
+                    self?.showToast(ok ? tr("動画を写真に保存しました", "Video saved to Photos") : tr("写真への保存が許可されていません", "Saving to Photos isn't allowed"))
                 }
             }
         }
@@ -422,7 +429,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// 保存した作品を開く。部屋の形があれば、その部屋を認識したときに元の場所に置く
     func openSaved() {
         guard let loaded = ArtworkStore.read() else {
-            showToast("保存した作品が見つかりません")
+            showToast(tr("保存した作品が見つかりません", "No saved artwork found"))
             return
         }
         let (art, map) = loaded
@@ -433,7 +440,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         sceneView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
         enqueue(.beginRestore(art, relocalize: map != nil))
         restoring = map != nil
-        if map == nil { showToast("部屋の情報がないので、作品を目の前に置きます") }
+        if map == nil { showToast(tr("部屋の情報がないので、作品を目の前に置きます", "No room data, so the artwork will be placed in front of you")) }
     }
 
     /// 元の場所が見つからないとき：保存したときの見え方のまま、目の前に置く
@@ -485,7 +492,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         let image = sceneView.snapshot()
         UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        showToast("写真に保存しました")
+        showToast(tr("写真に保存しました", "Saved to Photos"))
     }
 
     private func showToast(_ text: String) {
@@ -1333,14 +1340,14 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private func saveArtwork(ray: CameraRay?) {
         let list = strokes.filter { !$0.points.isEmpty }.sorted { $0.order < $1.order }
         guard !list.isEmpty else {
-            DispatchQueue.main.async { self.showToast("保存する線がありません") }
+            DispatchQueue.main.async { self.showToast(tr("保存する線がありません", "Nothing to save")) }
             return
         }
         let o = ray?.origin ?? V3(repeating: 0)
         let f = ray?.forward ?? V3(0, 0, -1)
         let art = SavedArtwork(strokes: list.map { $0.saved() }, camera: [o.x, o.y, o.z, f.x, f.y, f.z])
         DispatchQueue.main.async {
-            self.showToast("保存しています…")
+            self.showToast(tr("保存しています…", "Saving…"))
             self.sceneView.session.getCurrentWorldMap { map, _ in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
@@ -1348,11 +1355,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                         DispatchQueue.main.async {
                             self.hasSave = true
                             self.showToast(map != nil
-                                ? "保存しました（再開時に元の場所へ戻せます）"
-                                : "作品を保存しました（部屋の情報が足りないため、再開時は目の前に置きます）")
+                                ? tr("保存しました（再開時に元の場所へ戻せます）", "Saved (it can return to the same spot when you reopen it)")
+                                : tr("作品を保存しました（部屋の情報が足りないため、再開時は目の前に置きます）", "Saved (not enough room data, so it will be placed in front of you when reopened)"))
                         }
                     } catch {
-                        DispatchQueue.main.async { self.showToast("保存できませんでした") }
+                        DispatchQueue.main.async { self.showToast(tr("保存できませんでした", "Couldn't save")) }
                     }
                 }
             }
@@ -1394,7 +1401,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         redoStack.removeAll()
         selected = nil
         pendingRestore = nil
-        let msg = pr.relocalize ? "作品を元の場所に戻しました" : "作品を目の前に置きました"
+        let msg = pr.relocalize ? tr("作品を元の場所に戻しました", "Artwork restored to its original spot") : tr("作品を目の前に置きました", "Artwork placed in front of you")
         DispatchQueue.main.async {
             self.restoring = false
             self.showToast(msg)
@@ -1410,8 +1417,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         case .copy:
             let depth = ray.map { max(0.1, $0.depth(of: center(of: t))) } ?? 0.35
             clipboard = (t.sorted { $0.order < $1.order }, depth)
-            let msg = t.count > 1 ? "グループをコピーしました。ペーストのアイコンで画面の真ん中に貼り付けます"
-                                  : "コピーしました。ペーストのアイコンで画面の真ん中に貼り付けます"
+            let msg = t.count > 1 ? tr("グループをコピーしました。ペーストのアイコンで画面の真ん中に貼り付けます", "Group copied. Tap the paste icon to place it in the center of the screen")
+                                  : tr("コピーしました。ペーストのアイコンで画面の真ん中に貼り付けます", "Copied. Tap the paste icon to place it in the center of the screen")
             DispatchQueue.main.async {
                 self.hasClipboard = true
                 self.showToast(msg)
@@ -2077,14 +2084,14 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         case .normal:
             message = nil
         case .notAvailable:
-            message = "トラッキングできません"
+            message = tr("トラッキングできません", "Tracking unavailable")
         case .limited(let reason):
             switch reason {
-            case .initializing: message = "準備中… スマホをゆっくり動かしてください"
-            case .excessiveMotion: message = "動きが速すぎます"
-            case .insufficientFeatures: message = "もっと模様のある場所を映してください"
-            case .relocalizing: message = "位置を再認識しています"
-            @unknown default: message = "トラッキングが不安定です"
+            case .initializing: message = tr("準備中… スマホをゆっくり動かしてください", "Getting ready… move your phone slowly")
+            case .excessiveMotion: message = tr("動きが速すぎます", "Moving too fast")
+            case .insufficientFeatures: message = tr("もっと模様のある場所を映してください", "Point at a surface with more detail")
+            case .relocalizing: message = tr("位置を再認識しています", "Relocalizing…")
+            @unknown default: message = tr("トラッキングが不安定です", "Tracking is unstable")
             }
         }
         DispatchQueue.main.async { self.trackingMessage = message }
