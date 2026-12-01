@@ -262,8 +262,18 @@ enum BrushMaterials {
             // 色は頂点カラーで付けるので、材質は白で作る
             let w = UIColor.white
             switch brush {
-            // 金属は映り込みが色を消してしまうので、色相ごとの金属材質を使い分ける
-            case .metallic, .voxelMetal: return rainbowMetal
+            // 金属：頂点カラーの虹色をなめらかに保ったまま、シェーダーで金属の光沢を付ける
+            case .metallic: return [shaderMetal(w)]
+            case .voxelMetal: return [blockMetal(w)]
+            case .marker, .watercolor:
+                // 頂点カラーだと透明度が効かないので、シェーダーで透けさせる
+                let ms = make(brush, w)
+                for m in ms {
+                    let a = brush == .marker ? 0.7 : m.transparency
+                    m.transparency = 1
+                    m.shaderModifiers = [.fragment: "#pragma transparent\n#pragma body\n_output.color *= \(a);"]
+                }
+                return ms
             case .neon:
                 let glow = flat(w, 0.35, depthWrite: false)
                 glow.blendMode = .add
@@ -307,7 +317,7 @@ enum BrushMaterials {
         case .ribbon: return [pbr(c, 0.2, 0.5)]
         case .dots: return [pbr(c, 0.3, 0.1)]
         case .voxelSimple: return [lambert(c)]
-        case .voxelMetal: return [metal(c)]
+        case .voxelMetal: return [blockMetal(c)]
         case .voxel:
             return [lambert(c),
                     lambert(c.blended(with: .black, amount: 0.12)),
@@ -346,6 +356,56 @@ enum BrushMaterials {
         m.transparency = 1
         m.writesToDepthBuffer = true
         m.isDoubleSided = true
+        return m
+    }
+
+    /// 金属の光り方をシェーダーで作る（映り込み＝スタジオ照明風の明暗、強いハイライト）。
+    /// 色は材質の色×頂点カラーなので、レインボーでもなめらかなグラデーションになる
+    private static let metalShaderBody = """
+    float3 n = normalize(_surface.normal);
+    float3 v = normalize(_surface.view);
+    float3 r = reflect(-v, n);
+    float y = r.y;
+    float env = 0.18
+              + 0.55 * smoothstep(-0.05, 0.7, y)
+              + 1.25 * exp(-((y - 0.12) / 0.11) * ((y - 0.12) / 0.11))
+              + 0.35 * exp(-((y + 0.45) / 0.15) * ((y + 0.45) / 0.15));
+    float spec = pow(max(dot(r, normalize(float3(0.35, 0.8, 0.45))), 0.0), 70.0);
+    float3 tint = _surface.diffuse.rgb;
+
+    """
+
+    private static func shaderMetal(_ c: UIColor) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = c
+        m.isDoubleSided = true
+        m.shaderModifiers = [.fragment: "#pragma body\n" + metalShaderBody + """
+        _output.color.rgb = tint * env + float3(spec * 1.2);
+        """]
+        return m
+    }
+
+    /// ブロック用の金属：面ごとに斜めのグラデーション、明るい縁取り、斜めの光の筋を付ける
+    private static func blockMetal(_ c: UIColor) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = c
+        m.isDoubleSided = true
+        m.shaderModifiers = [.fragment: "#pragma arguments\nfloat cell;\n#pragma body\n" + metalShaderBody + """
+        float3 wp = (scn_frame.inverseViewTransform * float4(_surface.position, 1.0)).xyz;
+        float3 wn = (scn_frame.inverseViewTransform * float4(_surface.normal, 0.0)).xyz;
+        float3 an = abs(wn);
+        float3 f = fract(wp / max(cell, 0.0001));
+        float2 uv = an.x > an.y && an.x > an.z ? f.zy : (an.y > an.z ? f.xz : f.xy);
+        float edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+        float rim = 1.0 - smoothstep(0.02, 0.1, edge);
+        float grad = 1.0 - (uv.x + (1.0 - uv.y)) * 0.5;
+        float sd = (uv.x - uv.y) / 0.13;
+        float shine = exp(-sd * sd);
+        float3 col = tint * (0.3 + 0.7 * env) * (0.65 + 0.7 * grad);
+        _output.color.rgb = col + float3(0.45 * shine + 0.4 * rim + spec);
+        """]
         return m
     }
 
@@ -471,6 +531,11 @@ final class Stroke {
         self.seed = seed
         self.rainbow = rainbow
         self.materials = BrushMaterials.make(brush, color, rainbow: rainbow)
+        if brush == .voxelMetal {
+            // ブロックの大きさ（面ごとの光り方の計算に使う）
+            let cell = max(0.008, radius * 3)
+            for m in materials { m.setValue(NSNumber(value: cell), forKey: "cell") }
+        }
     }
 
     /// 消しゴムで分割された一部から新しい線を作る
