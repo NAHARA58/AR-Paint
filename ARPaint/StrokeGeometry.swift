@@ -195,6 +195,35 @@ struct Mesh {
         }
     }
 
+    /// 筒の端を閉じる丸いフタ（半球）。点 i の輪と同じ向き・同じ数の辺でつなぐ
+    mutating func addDome(_ pts: [V3], _ f: Frames, at i: Int, outward: Float, radius r: Float,
+                          sides: Int, rings: Int = 5) {
+        guard i < pts.count, i < f.t.count, r > 0 else { return }
+        let axis = f.t[i] * outward
+        let base = UInt32(pos.count)
+        for k in 0...rings {
+            let phi = Float(k) / Float(rings) * (.pi / 2)   // 0: 筒とのつなぎ目、π/2: 先端
+            let ringR = cos(phi) * r
+            let off = sin(phi) * r
+            for s in 0..<sides {
+                let a = Float(s) / Float(sides) * 2 * .pi
+                let d = cos(a) * f.n[i] + sin(a) * f.b[i]
+                pos.append(pts[i] + d * ringR + axis * off)
+                nor.append(safeNormalize(d * cos(phi) + axis * sin(phi), axis))
+                if let pc = pointColors { col.append(pc[i]) }
+            }
+        }
+        let sc = UInt32(sides)
+        for k in 0..<UInt32(rings) {
+            for s in 0..<sc {
+                let s2 = (s + 1) % sc
+                let a = base + k * sc + s, b = base + k * sc + s2
+                let c = base + (k + 1) * sc + s, d = base + (k + 1) * sc + s2
+                idx += [a, c, b, b, c, d]
+            }
+        }
+    }
+
     mutating func addRibbon(_ pts: [V3], _ f: Frames, _ range: Range<Int>,
                             cross: (Int) -> V3, halfWidth: (Int) -> Float,
                             offset: ((Int) -> V3)? = nil) {
@@ -966,6 +995,17 @@ final class Stroke {
             return m
         }
 
+        // 筒の始まり（全体の最初の点）と終わり（今いちばん新しい点）を丸く閉じる
+        func closeEnds(_ m: inout Mesh, sides: Int, radius: (Int) -> Float) {
+            guard n >= 2 else { return }
+            if range.lowerBound == 0 {
+                m.addDome(pts, f, at: 0, outward: -1, radius: radius(0), sides: sides)
+            }
+            if range.upperBound == n {
+                m.addDome(pts, f, at: n - 1, outward: 1, radius: radius(n - 1), sides: sides)
+            }
+        }
+
         func emit(_ m: Mesh, _ mi: Int, _ order: Int = 0) {
             if let g = m.geometry(materials[mi]) { out.append((g, order)) }
         }
@@ -1046,6 +1086,7 @@ final class Stroke {
         case .brush:
             var m = mesh()
             m.addTube(pts, f, range, sides: 10, radius: { r * taper($0, 0.2) })
+            closeEnds(&m, sides: 10) { r * taper($0, 0.2) }
             emit(m, 0)
 
         case .metallic:
@@ -1060,10 +1101,18 @@ final class Stroke {
                     ms[b].addTube(pts, f, runStart..<(end + 1), sides: 14, radius: { r * taper($0, 0.6, 4) })
                     runStart = end
                 }
+                // 始まりと終わりを丸く閉じる
+                if range.lowerBound == 0 {
+                    ms[hueBand(0)].addDome(pts, f, at: 0, outward: -1, radius: r * taper(0, 0.6, 4), sides: 14)
+                }
+                if range.upperBound == n {
+                    ms[hueBand(n - 1)].addDome(pts, f, at: n - 1, outward: 1, radius: r * taper(n - 1, 0.6, 4), sides: 14)
+                }
                 for (bi, m) in ms.enumerated() { emit(m, bi) }
             } else {
                 var m = mesh()
                 m.addTube(pts, f, range, sides: 14, radius: { r * taper($0, 0.6, 4) })
+                closeEnds(&m, sides: 14) { r * taper($0, 0.6, 4) }
                 emit(m, 0)
             }
 
@@ -1157,6 +1206,7 @@ final class Stroke {
             let pencilNoise: Float = shapeParams == nil ? 0.3 : 0
             m.addTube(pts, f, range, sides: shapeParams == nil ? 5 : 8, noise: pencilNoise, seed: seed,
                       radius: { pr * taper($0, 0.5, 4) })
+            closeEnds(&m, sides: shapeParams == nil ? 5 : 8) { pr * taper($0, 0.5, 4) }
             emit(m, 0)
 
         case .watercolor:
@@ -1173,6 +1223,7 @@ final class Stroke {
         case .neon:
             var core = mesh(), glow = mesh()
             core.addTube(pts, f, range, sides: 8, radius: { r * 0.75 * taper($0, 0.5, 4) })
+            closeEnds(&core, sides: 8) { r * 0.75 * taper($0, 0.5, 4) }
             glow.addTube(pts, f, range, sides: 8, radius: { r * 2.4 * taper($0, 0.5, 4) })
             emit(core, 0)
             emit(glow, 1, 10)
