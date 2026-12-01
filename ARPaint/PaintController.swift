@@ -146,6 +146,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     @Published private(set) var multiSelectCount = 0
     /// グループを選んでいるか（グループ解除できる）
     @Published private(set) var groupSelected = false
+    /// 調整モードで線を選んでいる
+    @Published private(set) var hasSelection = false
+    /// 選んだ線の色を変えるパネルを開いている
+    @Published var recolorOpen = false
     /// 一時保存した作品があるか
     @Published private(set) var hasSave = ArtworkStore.hasSave
     /// 保存した作品を元の場所に戻すため、部屋を認識している途中か
@@ -202,6 +206,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         case twist(Float)
         case pinchEnd
         case paste
+        case recolor(UIColor, rainbow: Bool)
         case save
         /// 保存した作品を置く準備（relocalize: 部屋を認識してから元の場所に置く）
         case beginRestore(SavedArtwork, relocalize: Bool)
@@ -261,7 +266,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var selectedGroup: [Stroke] = []
     /// まとめて選んだ線（グループ化する前の複数選択）
     private var multiSel: [Stroke] = []
-    private var lastPublishedSelection = (0, false)
+    private var lastPublishedSelection = (0, false, false)
+    /// 直前の色変更で作った線（続けて色を変えたら「1つ戻る」を1回分にまとめる）
+    private var lastRecolored: [Stroke] = []
     // 囲んで選択
     private var marqueeStart: CGPoint?
     private var marqueeEnd: CGPoint?
@@ -284,6 +291,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var frozenHandles: (rotate: V3, pitch: V3, tilt: V3)?
     private var pitchNode: SCNNode?
     private var pasteNode: SCNNode?
+    private var paletteNode: SCNNode?
     /// 指で押している操作アイコン（グレーにする）
     private var pressedIcon: SCNNode?
     // 再開待ちの作品（描画スレッド）
@@ -291,7 +299,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var sawRelocalizing = false
     private var restoreArmTime: CFTimeInterval = 0
     /// 指を離したときに行う操作
-    private enum IconAction { case copy, paste, delete }
+    private enum IconAction { case copy, paste, palette, delete }
     private var pendingIconAction: IconAction?
     private var bendDegrees: Float = 30
     private var current: Stroke?
@@ -455,6 +463,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// 画面に映っている線をまとめて選ぶ
     func selectVisible() { enqueue(.selectVisible) }
     func makeGroup() { enqueue(.group) }
+    /// 選んでいる線（グループ・複数選択はまとめて）の色を変える
+    func recolorSelection(_ c: Color, rainbow: Bool) { enqueue(.recolor(UIColor(c), rainbow: rainbow)) }
     func ungroup() { enqueue(.ungroup) }
 
     /// 囲んで選択の四角を表示（nil で隠す）
@@ -656,6 +666,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 pendingRestore = nil
             case .paste:
                 if pasteClipboard(ray: ray) { changed = true }
+            case .recolor(let c, let rb):
+                if recolorSelection(c, rainbow: rb) { changed = true }
             case .pinchEnd:
                 if case .pinch = drag?.kind, commitDrag() { changed = true }
             case .undo:
@@ -1019,6 +1031,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                 if hit(side.delete) { pendingIconAction = .delete; pressedIcon = deleteNode; return false }
                 if hit(side.copy) { pendingIconAction = .copy; pressedIcon = copyNode; return false }
                 if hit(side.paste) { pendingIconAction = .paste; pressedIcon = pasteNode; return false }
+                if hit(side.palette) { pendingIconAction = .palette; pressedIcon = paletteNode; return false }
                 // 縦回転（上下ドラッグ）
                 if hit(side.pitch) {
                     freezeSideHandles(for: t, ray: ray)
@@ -1216,12 +1229,14 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     /// 選択の状態を画面（パネルのボタン）に知らせる
     private func publishSelection() {
-        let state = (multiSel.count, !selectedGroup.isEmpty)
+        let state = (multiSel.count, !selectedGroup.isEmpty, editing && !editTargets.isEmpty)
         guard state != lastPublishedSelection else { return }
         lastPublishedSelection = state
         DispatchQueue.main.async {
             self.multiSelectCount = state.0
             self.groupSelected = state.1
+            self.hasSelection = state.2
+            if !state.2 { self.recolorOpen = false }
         }
     }
 
@@ -1302,13 +1317,15 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         return 36
     }
 
-    /// 1列に [横回転][縦回転][立体回転][コピー][ペースト][削除] を等間隔に並べる
+    /// 2段・左揃え
+    /// 上段 [横回転][縦回転][立体回転]
+    /// 下段 [コピー][ペースト][パレット][削除]
     private func sideHandleScreens(for ss: [Stroke], ray: CameraRay)
-        -> (copy: CGPoint, pitch: CGPoint, tilt: CGPoint, delete: CGPoint, paste: CGPoint)? {
+        -> (copy: CGPoint, pitch: CGPoint, tilt: CGPoint, delete: CGPoint, paste: CGPoint, palette: CGPoint)? {
         guard let rh = rotateHandleScreen(for: ss, ray: ray) else { return nil }
         let d = handleDiameter(for: ss, at: rh, ray: ray)
-        func at(_ k: CGFloat) -> CGPoint { CGPoint(x: rh.x + d * k, y: rh.y) }
-        return (at(3.9), at(1.3), at(2.6), at(6.5), at(5.2))
+        func at(_ k: CGFloat, row: CGFloat) -> CGPoint { CGPoint(x: rh.x + d * k, y: rh.y + d * 1.3 * row) }
+        return (at(0, row: 1), at(1.3, row: 0), at(2.6, row: 0), at(3.9, row: 1), at(1.3, row: 1), at(2.6, row: 1))
     }
 
     // MARK: 一時保存・再開（描画スレッド）
@@ -1402,6 +1419,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             return false
         case .paste:
             return pasteClipboard(ray: ray)
+        case .palette:
+            DispatchQueue.main.async { self.recolorOpen = true }
+            return false
         case .delete:
             for s in t {
                 s.node.removeFromParentNode()
@@ -1412,6 +1432,36 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             clearSelection()
             return true
         }
+    }
+
+    /// 選んでいる線の色を変える（形・グループ・重なり順はそのまま）
+    private func recolorSelection(_ color: UIColor, rainbow: Bool) -> Bool {
+        let t = editTargets
+        guard editing, drag == nil, !t.isEmpty else { return false }
+        let made = t.map { Stroke(recolorOf: $0, color: color, rainbow: rainbow) }
+        for s in t { s.node.removeFromParentNode() }
+        for (o, n) in zip(t, made) {
+            if let i = strokes.firstIndex(where: { $0 === o }) { strokes[i] = n } else { strokes.append(n) }
+            sceneView.scene.rootNode.addChildNode(n.node)
+        }
+        // 続けて色を選び直したときは、最初の色に戻るよう1回分にまとめる
+        if case .erase(let removed, let added)? = undoStack.last, !lastRecolored.isEmpty,
+           added.count == t.count, zip(added, t).allSatisfy({ $0 === $1 }),
+           zip(lastRecolored, t).allSatisfy({ $0 === $1 }) {
+            undoStack[undoStack.count - 1] = .erase(removed: removed, added: made)
+        } else {
+            undoStack.append(.erase(removed: t, added: made))
+        }
+        redoStack.removeAll()
+        lastRecolored = made
+        if !multiSel.isEmpty {
+            multiSel = made
+        } else if !selectedGroup.isEmpty {
+            selectedGroup = made
+        } else {
+            selected = made.first
+        }
+        return true
     }
 
     /// コピーした線（グループならまとめて）を、画面の真ん中（コピーしたときと同じ奥行き）に貼り付ける
@@ -1461,11 +1511,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             }
         }
         guard minY.isFinite else { return nil }
-        // ハンドルの列（幅は丸 約6.5個分）を真ん中にそろえ、画面からはみ出さないようにずらす
-        let y = max(70, minY - 48)
+        // アイコンは2段（幅は丸 約4個分）。線の上に置き、真ん中にそろえ、画面からはみ出さないようにずらす
         let cx = (minX + maxX) / 2
-        let d = handleDiameter(for: ss, at: CGPoint(x: cx, y: y), ray: ray)
-        let span = d * 6.5
+        let d = handleDiameter(for: ss, at: CGPoint(x: cx, y: max(70, minY - 48)), ray: ray)
+        let y = max(70, minY - 48 - d * 1.3)
+        let span = d * 3.9
         let margin = d * 0.7
         let x0 = min(max(cx - span / 2, margin), max(margin, ray.size.width - margin - span))
         return CGPoint(x: x0, y: y)
@@ -1724,6 +1774,26 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     }()
 
     /// コピーのハンドル（白い丸に重なった紙）
+    /// 色を変えるボタン（白い丸にパレット）
+    private static let paletteImage: UIImage = {
+        let size = CGSize(width: 64, height: 64)
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let r = CGRect(origin: .zero, size: size).insetBy(dx: 6, dy: 6)
+            let path = UIBezierPath(ovalIn: r)
+            UIColor.white.setFill(); path.fill()
+            UIColor(white: 0.35, alpha: 1).setStroke()
+            path.lineWidth = 5
+            path.stroke()
+            let cfg = UIImage.SymbolConfiguration(pointSize: 24, weight: .bold)
+            if let sym = UIImage(systemName: "paintpalette.fill", withConfiguration: cfg)?
+                .withTintColor(UIColor(white: 0.3, alpha: 1), renderingMode: .alwaysOriginal) {
+                let s = sym.size
+                sym.draw(in: CGRect(x: (size.width - s.width) / 2, y: (size.height - s.height) / 2,
+                                    width: s.width, height: s.height))
+            }
+        }
+    }()
+
     private static let copyImage: UIImage = {
         let size = CGSize(width: 64, height: 64)
         return UIGraphicsImageRenderer(size: size).image { _ in
@@ -1765,11 +1835,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     private func makeHandleNode(yellow: Bool, rotate: Bool = false, delete: Bool = false,
                                 tilt: Bool = false, copy: Bool = false, pitch: Bool = false,
-                                paste: Bool = false) -> SCNNode {
+                                paste: Bool = false, palette: Bool = false) -> SCNNode {
         let plane = SCNPlane(width: 1, height: 1)
         let m = SCNMaterial()
         m.lightingModel = .constant
-        m.diffuse.contents = paste ? Self.pasteImage : pitch ? Self.pitchImage : copy ? Self.copyImage : tilt ? Self.tiltImage : (delete ? Self.deleteImage
+        m.diffuse.contents = palette ? Self.paletteImage : paste ? Self.pasteImage : pitch ? Self.pitchImage : copy ? Self.copyImage : tilt ? Self.tiltImage : (delete ? Self.deleteImage
             : (rotate ? Self.rotateImage : (yellow ? Self.handleImages.1 : Self.handleImages.0)))
         m.readsFromDepthBuffer = false
         m.writesToDepthBuffer = false
@@ -1792,6 +1862,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             copyNode = makeHandleNode(yellow: false, copy: true)
             pitchNode = makeHandleNode(yellow: false, pitch: true)
             pasteNode = makeHandleNode(yellow: false, paste: true)
+            paletteNode = makeHandleNode(yellow: false, palette: true)
         }
         let targets: [Stroke] = drag.map { $0.previews.isEmpty ? $0.originals : $0.previews } ?? editTargets
         // 両端の〇は1本だけ選んでいるときだけ
@@ -1832,6 +1903,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                     place(deleteNode, ray.point(at: side.delete, depth: depth), ray); showDelete = true
                     place(copyNode, ray.point(at: side.copy, depth: depth), ray)
                     place(pasteNode, ray.point(at: side.paste, depth: depth), ray)
+                    place(paletteNode, ray.point(at: side.palette, depth: depth), ray)
                     // コピーしていないときは薄く表示
                     pasteNode?.opacity = clipboard == nil ? 0.35 : 1
                     showCopy = true
@@ -1843,9 +1915,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         tiltNode?.isHidden = !showTilt
         copyNode?.isHidden = !showCopy
         pasteNode?.isHidden = !showCopy
+        paletteNode?.isHidden = !showCopy
         pitchNode?.isHidden = !showPitch
         // 押しているアイコンはグレー、離したら白
-        for n in [rotateNode, pitchNode, tiltNode, copyNode, pasteNode, deleteNode] {
+        for n in [rotateNode, pitchNode, tiltNode, copyNode, pasteNode, paletteNode, deleteNode] {
             guard let n, let m = n.geometry?.firstMaterial else { continue }
             let pressed = n === pressedIcon
             if (m.multiply.contents as? UIColor) != (pressed ? Self.pressedGray : UIColor.white) {

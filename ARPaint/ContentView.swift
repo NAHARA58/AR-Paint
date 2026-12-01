@@ -13,6 +13,9 @@ struct ContentView: View {
     @State private var panelOpen = true
     @State private var showBrushes = false
     @State private var confirmOpen = false
+    /// 色を変えるパネルで最後に選んだ色
+    @State private var recolorPick: Color?
+    @State private var recolorRainbow = false
     @AppStorage("showGuide") private var showGuide = true
 
     private let palette: [Color] = [
@@ -82,6 +85,10 @@ struct ContentView: View {
                     pill(toast, icon: "checkmark.circle.fill")
                         .transition(.opacity)
                 }
+                if paint.editMode && paint.recolorOpen {
+                    recolorPanel
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 bottomPanel
             }
             .padding(.horizontal, 14)
@@ -92,6 +99,7 @@ struct ContentView: View {
             .animation(.easeOut(duration: 0.2), value: paint.drawMode)
             .animation(.easeOut(duration: 0.2), value: paint.shapeStage)
             .animation(.easeOut(duration: 0.2), value: paint.editMode)
+            .animation(.easeOut(duration: 0.2), value: paint.recolorOpen)
         }
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
@@ -458,6 +466,78 @@ struct ContentView: View {
         }
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    // MARK: 選んだ線の色を変える
+
+    private var recolorPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Label("選んだ線の色を変える", systemImage: "paintpalette.fill")
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Button {
+                    paint.recolorOpen = false
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 14, weight: .bold))
+                        .frame(width: 30, height: 30)
+                        .background(Color.white.opacity(0.15), in: Circle())
+                }
+                .accessibilityLabel("閉じる")
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    Button {
+                        recolorRainbow = true
+                        recolorPick = nil
+                        paint.recolorSelection(.white, rainbow: true)
+                    } label: {
+                        Circle()
+                            .fill(AngularGradient(colors: rainbowColors, center: .center))
+                            .frame(width: 30, height: 30)
+                            .overlay(Circle().stroke(.white, lineWidth: recolorRainbow ? 3 : 1)
+                                .opacity(recolorRainbow ? 1 : 0.4))
+                            .padding(2)
+                    }
+                    .accessibilityLabel("レインボー")
+                    ForEach(palette.indices, id: \.self) { i in
+                        let c = palette[i]
+                        let on = !recolorRainbow && recolorPick.map { UIColor($0) == UIColor(c) } == true
+                        Button {
+                            recolorRainbow = false
+                            recolorPick = c
+                            paint.recolorSelection(c, rainbow: false)
+                        } label: {
+                            Circle()
+                                .fill(c)
+                                .frame(width: 30, height: 30)
+                                .overlay(Circle().stroke(.white, lineWidth: on ? 3 : 1).opacity(on ? 1 : 0.4))
+                                .padding(2)
+                        }
+                    }
+                    ColorPicker("", selection: Binding(
+                        get: { recolorPick ?? paint.color },
+                        set: {
+                            recolorRainbow = false
+                            recolorPick = $0
+                            paint.recolorSelection($0, rainbow: false)
+                        }
+                    ), supportsOpacity: true)
+                        .labelsHidden()
+                        .frame(width: 34, height: 34)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .environment(\.colorScheme, .dark)
+        .onAppear {
+            recolorPick = nil
+            recolorRainbow = false
+        }
     }
 
     private var rainbowColors: [Color] {

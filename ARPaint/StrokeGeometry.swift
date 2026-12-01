@@ -756,6 +756,24 @@ final class Stroke {
         rebuildAll()
     }
 
+    /// 色だけ変えた線（形・グループ・重なり順はそのまま）
+    convenience init(recolorOf s: Stroke, color: UIColor, rainbow: Bool) {
+        self.init(brush: s.brush, color: color, radius: s.radius, nib: s.nib, rainbow: rainbow,
+                  seed: s.seed, order: s.order)
+        groupID = s.groupID
+        shapeParams = s.shapeParams
+        points = s.points
+        views = s.views
+        hues = s.hues.count == s.points.count ? s.hues : [Float](repeating: 0, count: s.points.count)
+        finished = true
+        chunkStarts = [0]
+        while points.count - chunkStarts[chunkStarts.count - 1] > Stroke.chunkSize {
+            chunkStarts.append(chunkStarts[chunkStarts.count - 1] + Stroke.chunkSize - 1)
+        }
+        chunkNodes = chunkStarts.map { _ in makeChunkNode() }
+        rebuildAll()
+    }
+
     /// コピー（ずらして貼り付け用）。新しく描いた線として一番上に重なる
     convenience init(copyOf s: Stroke, offset: V3) {
         self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, rainbow: s.rainbow, seed: s.seed)
