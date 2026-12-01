@@ -13,6 +13,8 @@ struct ContentView: View {
     @State private var panelOpen = true
     @State private var showBrushes = false
     @State private var confirmOpen = false
+    /// 調整モードの説明文を表示する（ふだんは隠す）
+    @State private var showEditHelp = false
     /// 色を変えるパネルで最後に選んだ色
     @State private var recolorPick: Color?
     @State private var recolorRainbow = false
@@ -277,13 +279,28 @@ struct ContentView: View {
                     editActionButton(tr("グループ解除", "Ungroup"), icon: "square.dashed", enabled: paint.groupSelected) {
                         paint.ungroup()
                     }
+                    // 説明文の表示・非表示
+                    Button {
+                        withAnimation(.easeOut(duration: 0.2)) { showEditHelp.toggle() }
+                    } label: {
+                        Image(systemName: showEditHelp ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 44, height: 40)
+                            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .accessibilityLabel(showEditHelp ? tr("説明を隠す", "Hide help") : tr("説明を表示", "Show help"))
                 }
-                Text(paint.multiSelectCount >= 2
-                     ? tr("\(paint.multiSelectCount)本を選択中。タップで足したり外したりできます。「グループ化」すると、まとめて移動・回転・拡大縮小・コピー・削除できます。", "\(paint.multiSelectCount) lines selected. Tap to add or remove. Group them to move, rotate, resize, copy or delete together.")
-                     : tr("線をタップすると〇と操作アイコンが出ます。何もない所をドラッグして四角で囲むと、まとめて選べます。アイコンは左から 横回転・縦回転・立体回転・コピー・ペースト・削除です。", "Tap a line to show its handles and icons. Drag on an empty spot to draw a box and select several lines. Icons from left: spin, flip, tilt, copy, paste, delete."))
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                if showEditHelp {
+                    Text(paint.multiSelectCount >= 2
+                         ? tr("\(paint.multiSelectCount)本を選択中。タップで足したり外したりできます。「グループ化」すると、まとめて移動・回転・拡大縮小・コピー・色変更・削除できます。", "\(paint.multiSelectCount) lines selected. Tap to add or remove. Group them to move, rotate, resize, copy, recolor or delete together.")
+                         : tr("線をタップすると〇と操作アイコンが出ます。何もない所をドラッグして四角で囲むと、まとめて選べます。アイコンは上の段が 横回転・縦回転・立体回転、下の段が コピー・ペースト・色変更・削除です。",
+                              "Tap a line to show its handles and icons. Drag on an empty spot to draw a box and select several lines. Top row: spin, flip, tilt. Bottom row: copy, paste, recolor, delete."))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .transition(.opacity)
+                }
             } else if paint.tool == .pen {
                 drawModePicker
 
