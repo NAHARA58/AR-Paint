@@ -232,7 +232,6 @@ struct ContentView: View {
             if paint.editMode {
                 // まとめて選択・グループ
                 HStack(spacing: 8) {
-                    editActionButton("全選択", icon: "checkmark.circle", enabled: true) { paint.selectVisible() }
                     editActionButton("グループ化", icon: "square.on.square", enabled: paint.multiSelectCount >= 2) {
                         paint.makeGroup()
                     }
@@ -242,7 +241,7 @@ struct ContentView: View {
                 }
                 Text(paint.multiSelectCount >= 2
                      ? "\(paint.multiSelectCount)本を選択中。タップで足したり外したりできます。「グループ化」すると、まとめて移動・回転・拡大縮小・コピー・削除できます。"
-                     : "線をタップすると〇と操作アイコンが出ます。何もない所をドラッグで囲むか「全選択」で、まとめて選べます。アイコンは左から 横回転・縦回転・立体回転・コピー・ペースト・削除です。")
+                     : "線をタップすると〇と操作アイコンが出ます。何もない所をドラッグして四角で囲むと、まとめて選べます。アイコンは左から 横回転・縦回転・立体回転・コピー・ペースト・削除です。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
