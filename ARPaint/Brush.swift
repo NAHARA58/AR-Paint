@@ -8,6 +8,7 @@ enum Brush: String, CaseIterable, Identifiable {
     case airbrush
     case marker
     case pencil
+    case crayon
     case watercolor
     case neon
     case ribbon
@@ -29,6 +30,7 @@ enum Brush: String, CaseIterable, Identifiable {
         case .airbrush: return "エアブラシ"
         case .marker: return "マーカー"
         case .pencil: return "鉛筆"
+        case .crayon: return "クレヨン"
         case .watercolor: return "水彩ブラシ"
         case .neon: return "ネオン"
         case .ribbon: return "リボン"
@@ -115,6 +117,17 @@ struct BrushPreview: View {
                 ctx.stroke(path, with: .color(color.opacity(0.85)), style: StrokeStyle(lineWidth: 9, lineCap: .butt))
             case .pencil:
                 ctx.stroke(path, with: .color(color.opacity(0.85)), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, dash: [4, 0.8]))
+            case .crayon:
+                // ざらざらした平らなクレヨン：点をたくさん散らして、すき間と荒いふちを出す
+                for i in 0..<420 {
+                    let t = rnd(i)
+                    let c = point(t)
+                    let off = (rnd(i + 500) - 0.5) * 9
+                    let size = 1.2 + rnd(i + 900) * 1.6
+                    let edge = 1 - abs(off) / 4.5
+                    let rect = CGRect(x: c.x + (rnd(i + 1300) - 0.5) * 2, y: c.y + off, width: size, height: size)
+                    ctx.fill(Path(rect), with: .color(color.opacity(0.35 + 0.6 * Double(edge))))
+                }
             case .watercolor:
                 ctx.stroke(path, with: .color(color.opacity(0.22)), style: StrokeStyle(lineWidth: 12, lineCap: .round))
                 ctx.stroke(path, with: .color(color.opacity(0.3)), style: StrokeStyle(lineWidth: 6, lineCap: .round))

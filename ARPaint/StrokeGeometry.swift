@@ -141,6 +141,8 @@ struct Mesh {
     var idx: [UInt32] = []
     /// 頂点カラー（レインボーのときだけ使う）
     var col: [V3] = []
+    /// テクスチャ座標（クレヨンのざらざら模様に使う）
+    var uv: [SIMD2<Float>] = []
     /// 点ごとの色。設定されていれば addTube / addRibbon で頂点カラーを付ける
     var pointColors: [V3]?
 
@@ -150,6 +152,9 @@ struct Mesh {
                        SCNGeometrySource(normals: nor.map { $0.scn })]
         if !col.isEmpty && col.count == pos.count {
             sources.append(Rainbow.colorSource(col))
+        }
+        if !uv.isEmpty && uv.count == pos.count {
+            sources.append(SCNGeometrySource(textureCoordinates: uv.map { CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)) }))
         }
         let g = SCNGeometry(
             sources: sources,
@@ -326,6 +331,7 @@ enum BrushMaterials {
         case .airbrush: return [flat(c, 0.8, depthWrite: false)]
         case .marker: return [flat(c, 0.85, depthWrite: false)]
         case .pencil: return [shaded(c, edge: 0.78, spec: 0.35, shininess: 40)]
+        case .crayon: return [crayon(c)]
         case .watercolor: return [flat(c, 0.3, depthWrite: false), flat(c, 0.13, depthWrite: false)]
         case .neon:
             let glow = flat(c, 0.35, depthWrite: false)
@@ -341,6 +347,65 @@ enum BrushMaterials {
                     block(c.blended(with: .white, amount: 0.12))]
         }
     }
+
+    /// クレヨン：平らで陰影なし。ざらざらの模様（白い抜けと荒いふち）でところどころ透ける
+    private static func crayon(_ c: UIColor) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = c
+        m.transparent.contents = crayonMask
+        m.transparent.wrapS = .repeat
+        m.transparent.wrapT = .clamp
+        m.transparencyMode = .aOne
+        m.blendMode = .alpha
+        m.writesToDepthBuffer = false
+        m.isDoubleSided = true
+        return m
+    }
+
+    /// クレヨンの模様（横方向につなぎ目なく繰り返す。アルファ＝色の乗り具合）
+    private static let crayonMask: UIImage = {
+        let w = 512, h = 128
+        func hsh(_ x: Int, _ y: Int, _ s: Int) -> Float { hash01((x &* 7919 &+ y) & 0xFFFFFF, s) }
+        // 横方向にループする値ノイズ
+        func noise(_ x: Float, _ y: Float, _ period: Int, _ s: Int) -> Float {
+            let x0 = Int(floor(x)), y0 = Int(floor(y))
+            let fx = x - floor(x), fy = y - floor(y)
+            let ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy)
+            func v(_ xi: Int, _ yi: Int) -> Float { hsh(((xi % period) + period) % period, yi, s) }
+            let a = v(x0, y0) + (v(x0 + 1, y0) - v(x0, y0)) * ux
+            let b = v(x0, y0 + 1) + (v(x0 + 1, y0 + 1) - v(x0, y0 + 1)) * ux
+            return a + (b - a) * uy
+        }
+        var px = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h {
+            let v = Float(y) / Float(h - 1)
+            for x in 0..<w {
+                // 細かいざらざら（紙の凹凸）
+                let grain = noise(Float(x) / 3, Float(y) / 3, w / 3, 11) * 0.55
+                          + noise(Float(x) / 7, Float(y) / 7, w / 7, 23) * 0.3
+                          + hsh(x, y, 37) * 0.15
+                // ふちの荒さ
+                let ragged = noise(Float(x) / 10, Float(y) / 40, w / 10, 51) * 0.18
+                let edge = min(v, 1 - v) * 2      // 真ん中 1、ふち 0
+                let body = max(0, min(1, (edge + ragged - 0.12) / 0.45))
+                // 真ん中ほど色がしっかり乗り、ふちほど抜けが多い
+                let threshold = 0.62 - 0.32 * body
+                var a: Float = grain > threshold ? 1 : 0.12
+                a *= body
+                a = max(0, min(1, a * (0.8 + 0.2 * body)))
+                px[(y * w + x) * 4 + 3] = UInt8(a * 255)
+            }
+        }
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let data = Data(px) as CFData
+        guard let provider = CGDataProvider(data: data),
+              let img = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                                space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue),
+                                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return UIImage() }
+        return UIImage(cgImage: img)
+    }()
 
     /// レインボー用の陰影つき材質（単色は shaded に変えたので、レインボーは従来どおりの材質を使う）
     private static func rainbowLit(_ brush: Brush, _ w: UIColor) -> SCNMaterial {
@@ -1010,6 +1075,25 @@ final class Stroke {
 
         case .airbrush:
             spray(own, along: r * 1.4)
+
+        case .crayon:
+            // 平らな帯に、線の長さに沿ってざらざら模様を貼る（伸ばしても模様は引き伸ばされない）
+            var arc = [Float](repeating: 0, count: n)
+            for i in 1..<n { arc[i] = arc[i - 1] + simd_distance(pts[i - 1], pts[i]) }
+            let hw0 = r * 1.6
+            let tileLen = hw0 * 2 * 4      // 模様の画像は横:縦 = 4:1
+            var m = mesh()
+            m.addRibbon(pts, f, range, cross: facing, halfWidth: { i in
+                hw0 * (0.9 + 0.2 * valueNoise(Float(i) * 0.15, seed)) * taper(i, 0.55, 4)
+            })
+            if range.count >= 2 {
+                for i in range {
+                    let u = arc[i] / tileLen
+                    m.uv.append(SIMD2<Float>(u, 0))
+                    m.uv.append(SIMD2<Float>(u, 1))
+                }
+            }
+            emit(m, 0, 4)
 
         case .marker:
             var m = mesh()
