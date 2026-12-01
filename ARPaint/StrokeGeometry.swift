@@ -1133,7 +1133,6 @@ final class Stroke {
         case .brush:
             var m = mesh()
             m.addTube(pts, f, range, sides: 10, radius: { r * taper($0, 0.2) })
-            closeEnds(&m, sides: 10) { r * taper($0, 0.2) }
             emit(m, 0)
 
         case .metallic:
@@ -1253,7 +1252,6 @@ final class Stroke {
             let pencilNoise: Float = shapeParams == nil ? 0.3 : 0
             m.addTube(pts, f, range, sides: shapeParams == nil ? 5 : 8, noise: pencilNoise, seed: seed,
                       radius: { pr * taper($0, 0.5, 4) })
-            closeEnds(&m, sides: shapeParams == nil ? 5 : 8) { pr * taper($0, 0.5, 4) }
             emit(m, 0)
 
         case .watercolor:
@@ -1270,7 +1268,6 @@ final class Stroke {
         case .neon:
             var core = mesh(), glow = mesh()
             core.addTube(pts, f, range, sides: 8, radius: { r * 0.75 * taper($0, 0.5, 4) })
-            closeEnds(&core, sides: 8) { r * 0.75 * taper($0, 0.5, 4) }
             glow.addTube(pts, f, range, sides: 8, radius: { r * 2.4 * taper($0, 0.5, 4) })
             emit(core, 0)
             emit(glow, 1, 10)
