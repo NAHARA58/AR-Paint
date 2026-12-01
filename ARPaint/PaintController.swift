@@ -179,7 +179,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     @Published private var trackingText: (ja: String, en: String)?
     /// 言語を切り替えたときも、その場で表示が変わるように読むたびに訳す
     var trackingMessage: String? { trackingText.map { tr($0.ja, $0.en) } }
-    @Published var toast: String?
+    /// 短い通知（日本語・英語の組。表示するときに今の言語にする）
+    @Published private var toastText: L10n?
+    var toast: String? { toastText?.text }
     @Published private(set) var isRecording = false
     @Published private(set) var recordingSeconds = 0
 
@@ -406,7 +408,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private func startRecording() {
         guard let device = sceneView.device,
               let rec = VideoRecorder(device: device, scene: sceneView.scene, viewSize: sceneView.bounds.size) else {
-            showToast(tr("録画を開始できませんでした", "Couldn't start recording"))
+            showToast(L10n("録画を開始できませんでした", "Couldn't start recording"))
             return
         }
         lock.lock(); recorder = rec; lock.unlock()
@@ -424,15 +426,15 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         recordTimer = nil
         isRecording = false
         guard let rec else { return }
-        showToast(tr("動画を保存しています…", "Saving video…"))
+        showToast(L10n("動画を保存しています…", "Saving video…"))
         rec.stop { [weak self] url in
             guard let url else {
-                DispatchQueue.main.async { self?.showToast(tr("動画を保存できませんでした", "Couldn't save the video")) }
+                DispatchQueue.main.async { self?.showToast(L10n("動画を保存できませんでした", "Couldn't save the video")) }
                 return
             }
             VideoRecorder.saveToPhotos(url) { ok in
                 DispatchQueue.main.async {
-                    self?.showToast(ok ? tr("動画を写真に保存しました", "Video saved to Photos") : tr("写真への保存が許可されていません", "Saving to Photos isn't allowed"))
+                    self?.showToast(ok ? L10n("動画を写真に保存しました", "Video saved to Photos") : L10n("写真への保存が許可されていません", "Saving to Photos isn't allowed"))
                 }
             }
         }
@@ -446,7 +448,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// 保存した作品を開く。部屋の形があれば、その部屋を認識したときに元の場所に置く
     func openSaved() {
         guard let loaded = ArtworkStore.read() else {
-            showToast(tr("保存した作品が見つかりません", "No saved artwork found"))
+            showToast(L10n("保存した作品が見つかりません", "No saved artwork found"))
             return
         }
         let (art, map) = loaded
@@ -457,7 +459,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         sceneView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
         enqueue(.beginRestore(art, relocalize: map != nil))
         restoring = map != nil
-        if map == nil { showToast(tr("部屋の情報がないので、作品を目の前に置きます", "No room data, so the artwork will be placed in front of you")) }
+        if map == nil { showToast(L10n("部屋の情報がないので、作品を目の前に置きます", "No room data, so the artwork will be placed in front of you")) }
     }
 
     /// 元の場所が見つからないとき：保存したときの見え方のまま、目の前に置く
@@ -511,13 +513,13 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         let image = sceneView.snapshot()
         UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
-        showToast(tr("写真に保存しました", "Saved to Photos"))
+        showToast(L10n("写真に保存しました", "Saved to Photos"))
     }
 
-    private func showToast(_ text: String) {
-        toast = text
+    private func showToast(_ m: L10n) {
+        toastText = m
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
-            if self?.toast == text { self?.toast = nil }
+            if self?.toastText == m { self?.toastText = nil }
         }
     }
 
@@ -1360,14 +1362,14 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private func saveArtwork(ray: CameraRay?) {
         let list = strokes.filter { !$0.points.isEmpty }.sorted { $0.order < $1.order }
         guard !list.isEmpty else {
-            DispatchQueue.main.async { self.showToast(tr("保存する線がありません", "Nothing to save")) }
+            DispatchQueue.main.async { self.showToast(L10n("保存する線がありません", "Nothing to save")) }
             return
         }
         let o = ray?.origin ?? V3(repeating: 0)
         let f = ray?.forward ?? V3(0, 0, -1)
         let art = SavedArtwork(strokes: list.map { $0.saved() }, camera: [o.x, o.y, o.z, f.x, f.y, f.z])
         DispatchQueue.main.async {
-            self.showToast(tr("保存しています…", "Saving…"))
+            self.showToast(L10n("保存しています…", "Saving…"))
             self.sceneView.session.getCurrentWorldMap { map, _ in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
@@ -1375,11 +1377,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                         DispatchQueue.main.async {
                             self.hasSave = true
                             self.showToast(map != nil
-                                ? tr("保存しました（再開時に元の場所へ戻せます）", "Saved (it can return to the same spot when you reopen it)")
-                                : tr("作品を保存しました（部屋の情報が足りないため、再開時は目の前に置きます）", "Saved (not enough room data, so it will be placed in front of you when reopened)"))
+                                ? L10n("保存しました（再開時に元の場所へ戻せます）", "Saved (it can return to the same spot when you reopen it)")
+                                : L10n("作品を保存しました（部屋の情報が足りないため、再開時は目の前に置きます）", "Saved (not enough room data, so it will be placed in front of you when reopened)"))
                         }
                     } catch {
-                        DispatchQueue.main.async { self.showToast(tr("保存できませんでした", "Couldn't save")) }
+                        DispatchQueue.main.async { self.showToast(L10n("保存できませんでした", "Couldn't save")) }
                     }
                 }
             }
@@ -1421,7 +1423,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         redoStack.removeAll()
         selected = nil
         pendingRestore = nil
-        let msg = pr.relocalize ? tr("作品を元の場所に戻しました", "Artwork restored to its original spot") : tr("作品を目の前に置きました", "Artwork placed in front of you")
+        let msg = pr.relocalize ? L10n("作品を元の場所に戻しました", "Artwork restored to its original spot") : L10n("作品を目の前に置きました", "Artwork placed in front of you")
         DispatchQueue.main.async {
             self.restoring = false
             self.showToast(msg)
@@ -1437,8 +1439,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         case .copy:
             let depth = ray.map { max(0.1, $0.depth(of: center(of: t))) } ?? 0.35
             clipboard = (t.sorted { $0.order < $1.order }, depth)
-            let msg = t.count > 1 ? tr("グループをコピーしました。ペーストのアイコンで画面の真ん中に貼り付けます", "Group copied. Tap the paste icon to place it in the center of the screen")
-                                  : tr("コピーしました。ペーストのアイコンで画面の真ん中に貼り付けます", "Copied. Tap the paste icon to place it in the center of the screen")
+            let msg = t.count > 1 ? L10n("グループをコピーしました。ペーストのアイコンで画面の真ん中に貼り付けます", "Group copied. Tap the paste icon to place it in the center of the screen")
+                                  : L10n("コピーしました。ペーストのアイコンで画面の真ん中に貼り付けます", "Copied. Tap the paste icon to place it in the center of the screen")
             DispatchQueue.main.async {
                 self.hasClipboard = true
                 self.showToast(msg)

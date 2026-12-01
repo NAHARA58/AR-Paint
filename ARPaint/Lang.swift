@@ -150,6 +150,14 @@ func tr(_ ja: String, _ en: String) -> String {
     }
 }
 
+/// あとで訳す文言（表示するたびに今の言語にする）
+struct L10n: Equatable {
+    let ja: String
+    let en: String
+    init(_ ja: String, _ en: String) { self.ja = ja; self.en = en }
+    var text: String { tr(ja, en) }
+}
+
 /// 選んでいる線の本数の説明
 func trSelected(_ n: Int) -> String {
     String(format: Lang.selectedCount[Lang.current] ?? Lang.selectedCount["en"] ?? "%d", n)
