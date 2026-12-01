@@ -237,8 +237,13 @@ struct ContentView: View {
                 // ペン・消しゴム・手（調整）を中央にそろえて表示
                 HStack(spacing: 8) {
                     modeButton("pencil", selected: !paint.editMode && paint.tool == .pen, label: tr("ペン", "Pen")) {
-                        paint.editMode = false
-                        paint.tool = .pen
+                        // ペンを選んでいる状態でもう一度タップしたら、ペンの選択画面を出す
+                        if !paint.editMode && paint.tool == .pen {
+                            showBrushes = true
+                        } else {
+                            paint.editMode = false
+                            paint.tool = .pen
+                        }
                     }
                     modeButton("eraser", selected: !paint.editMode && paint.tool == .eraser, label: tr("消しゴム", "Eraser")) {
                         paint.editMode = false
@@ -657,7 +662,7 @@ struct BrushPicker: View {
             .navigationTitle(tr("ブラシ", "Brushes"))
             .navigationBarTitleDisplayMode(.inline)
         }
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.large])
     }
 }
 
