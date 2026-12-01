@@ -266,6 +266,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private var marqueeStart: CGPoint?
     private var marqueeEnd: CGPoint?
     private var marqueeActive = false
+    /// まとめて選んだ線の両端に付ける小さな〇（目印）
+    private var markerNodes: [SCNNode] = []
     private var pendingDeselect = false
     private var gestureScale: Float = 1
     private var gestureAngle: Float = 0
@@ -1851,6 +1853,29 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             let dist = max(0.05, simd_distance(pts[i], ray.origin))
             n.simdScale = V3(repeating: dist * 0.055)
         }
+        // 複数選択・グループ選択中は、選んだ線それぞれの両端に小さな〇を付ける
+        let marked: [Stroke] = editing ? (!multiSel.isEmpty ? multiSel : (drag == nil ? selectedGroup : [])) : []
+        var ends: [V3] = []
+        for s in marked {
+            guard let f = s.points.first, let l = s.points.last else { continue }
+            ends.append(f)
+            if s.points.count > 1 { ends.append(l) }
+        }
+        while markerNodes.count < ends.count {
+            let n = makeHandleNode(yellow: false)
+            n.renderingOrder = 999
+            markerNodes.append(n)
+        }
+        for (i, n) in markerNodes.enumerated() {
+            guard i < ends.count, let ray else {
+                n.isHidden = true
+                continue
+            }
+            n.isHidden = false
+            n.simdPosition = ends[i]
+            n.simdScale = V3(repeating: max(0.05, simd_distance(ends[i], ray.origin)) * 0.035)
+        }
+
         // 複数選択・グループ選択中は、選んでいない線を薄くして、選んだ線を目立たせる
         let highlight: [Stroke] = !multiSel.isEmpty ? multiSel : selectedGroup
         let dim = editing && !highlight.isEmpty
