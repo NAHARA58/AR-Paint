@@ -258,6 +258,16 @@ struct Mesh {
 
 enum BrushMaterials {
     static func make(_ brush: Brush, _ c: UIColor, rainbow: Bool = false) -> [SCNMaterial] {
+        // 色の不透明度（カラーピッカーで設定）：不透明な色で作ってから全体を透かす（レインボーは対象外）
+        let alpha = c.cgColor.alpha
+        if !rainbow && alpha < 0.995 {
+            let ms = make(brush, c.withAlphaComponent(1))
+            for m in ms {
+                m.transparency *= max(0.02, alpha)
+                m.writesToDepthBuffer = false
+            }
+            return ms
+        }
         if rainbow {
             // 色は頂点カラーで付けるので、材質は白で作る
             let w = UIColor.white

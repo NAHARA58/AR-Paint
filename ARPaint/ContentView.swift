@@ -351,7 +351,7 @@ struct ContentView: View {
                     ColorPicker("", selection: Binding(
                         get: { paint.color },
                         set: { paint.color = $0; paint.rainbow = false }
-                    ), supportsOpacity: false)
+                    ), supportsOpacity: true)
                         .labelsHidden()
                         .frame(width: 34, height: 34)
                 }
