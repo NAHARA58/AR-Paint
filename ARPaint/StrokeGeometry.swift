@@ -262,9 +262,8 @@ enum BrushMaterials {
             // 色は頂点カラーで付けるので、材質は白で作る
             let w = UIColor.white
             switch brush {
-            // 金属：頂点カラーの虹色をなめらかに保ったまま、シェーダーで金属の光沢を付ける
-            case .metallic: return [shaderMetal(w)]
-            case .voxelMetal: return [blockMetal(w)]
+            // 金属は映り込みが色を消してしまうので、色相ごとの金属材質を使い分ける
+            case .metallic, .voxelMetal: return rainbowMetal
             case .marker, .watercolor:
                 // 頂点カラーだと透明度が効かないので、シェーダーで透けさせる
                 let ms = make(brush, w)
@@ -317,7 +316,7 @@ enum BrushMaterials {
         case .ribbon: return [pbr(c, 0.2, 0.5)]
         case .dots: return [pbr(c, 0.3, 0.1)]
         case .voxelSimple: return [lambert(c)]
-        case .voxelMetal: return [blockMetal(c)]
+        case .voxelMetal: return [metal(c)]
         case .voxel:
             return [lambert(c),
                     lambert(c.blended(with: .black, amount: 0.12)),
@@ -531,11 +530,7 @@ final class Stroke {
         self.seed = seed
         self.rainbow = rainbow
         self.materials = BrushMaterials.make(brush, color, rainbow: rainbow)
-        if brush == .voxelMetal {
-            // ブロックの大きさ（面ごとの光り方の計算に使う）
-            let cell = max(0.008, radius * 3)
-            for m in materials { m.setValue(NSNumber(value: cell), forKey: "cell") }
-        }
+
     }
 
     /// 消しゴムで分割された一部から新しい線を作る
