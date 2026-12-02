@@ -47,6 +47,8 @@ enum Lang {
         "Watercolor": ["水彩", "수채화", "Aquarell", "Aquarelle", "Acuarela", "Aquarela"],
         "Neon": ["霓虹", "네온", "Neon", "Néon", "Neón", "Neon"],
         "Ribbon": ["丝带", "리본", "Band", "Ruban", "Cinta", "Fita"],
+        "Dots (simple)": ["圆点（简单）", "도트(심플)", "Punkte (einfach)", "Points (simples)", "Puntos (simple)", "Pontos (simples)"],
+        "Dots (metallic)": ["圆点（金属）", "도트(메탈릭)", "Punkte (metallisch)", "Points (métalliques)", "Puntos (metálico)", "Pontos (metálicos)"],
         "Dots": ["圆点", "도트", "Punkte", "Points", "Puntos", "Pontos"],
         "Blocks (simple)": ["方块（简单）", "블록(심플)", "Blöcke (einfach)", "Blocs (simples)", "Bloques (simple)", "Blocos (simples)"],
         "Blocks (random)": ["方块（随机）", "블록(랜덤)", "Blöcke (zufällig)", "Blocs (aléatoires)", "Bloques (aleatorio)", "Blocos (aleatórios)"],

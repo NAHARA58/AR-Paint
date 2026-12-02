@@ -343,7 +343,7 @@ enum BrushMaterials {
     static let gradientBands = 16
 
     static func make(_ brush: Brush, _ c: UIColor, rainbow: Bool = false, ramp: ColorRamp? = nil) -> [SCNMaterial] {
-        if let ramp, brush == .metallic || brush == .voxelMetal {
+        if let ramp, brush == .metallic || brush == .voxelMetal || brush == .dotsMetal {
             // 金属は映り込みが色を消すので、グラデーションの色ごとの金属材質を使い分ける
             let key = "\(ramp.colors)"
             if let ms = gradientMetalCache[key] { return ms }
@@ -373,7 +373,7 @@ enum BrushMaterials {
             let w = UIColor.white
             switch brush {
             // 金属は映り込みが色を消してしまうので、色相ごとの金属材質を使い分ける
-            case .metallic, .voxelMetal: return rainbowMetal
+            case .metallic, .voxelMetal, .dotsMetal: return rainbowMetal
             case .marker, .watercolor:
                 // 頂点カラーだと透明度が効かないので、シェーダーで透けさせる
                 let ms = make(brush, w)
@@ -429,6 +429,7 @@ enum BrushMaterials {
             return [flat(c.blended(with: .white, amount: 0.55), 1, depthWrite: true), glow]
         case .ribbon: return [shaded(c, edge: 0.8, spec: 0.45, shininess: 50)]
         case .dots: return [shaded(c, edge: 0.75, spec: 0.3, shininess: 40)]
+        case .dotsMetal: return [metal(c, bright: true)]
         case .voxelSimple: return [block(c)]
         case .voxelMetal: return [blockMetalStrong(c)]
         case .voxel:
@@ -1396,6 +1397,15 @@ final class Stroke {
                 m.addSphere(pts[i], r * 1.1, color: pcs?[i])
             }
             emit(m, 0)
+
+        case .dotsMetal:
+            // 金属の玉。レインボー・グラデーションは玉ごとにその色の金属を使う
+            var ms = [Mesh](repeating: Mesh(), count: max(1, materials.count))
+            for i in own where i % 4 == 0 {
+                let b = rainbow && materials.count > 1 ? hueBand(i) : 0
+                ms[b].addSphere(pts[i], r * 1.1, lat: 10, lon: 16)
+            }
+            for (bi, m) in ms.enumerated() { emit(m, bi) }
         }
         return out
     }

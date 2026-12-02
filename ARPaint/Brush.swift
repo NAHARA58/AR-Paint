@@ -13,6 +13,7 @@ enum Brush: String, CaseIterable, Identifiable {
     case neon
     case ribbon
     case dots
+    case dotsMetal
     case voxelSimple
     case voxel
     case voxelMetal
@@ -34,7 +35,8 @@ enum Brush: String, CaseIterable, Identifiable {
         case .watercolor: return tr("水彩ブラシ", "Watercolor")
         case .neon: return tr("ネオン", "Neon")
         case .ribbon: return tr("リボン", "Ribbon")
-        case .dots: return tr("ドット", "Dots")
+        case .dots: return tr("ドット（シンプル）", "Dots (simple)")
+        case .dotsMetal: return tr("ドット（メタリック）", "Dots (metallic)")
         case .voxelSimple: return tr("ブロック（シンプル）", "Blocks (simple)")
         case .voxel: return tr("ブロック（ランダム）", "Blocks (random)")
         case .voxelMetal: return tr("ブロック（メタリック）", "Blocks (metallic)")
@@ -139,6 +141,11 @@ struct BrushPreview: View {
                 ctx.stroke(path.offsetBy(dx: 0, dy: -1.5), with: .color(Color.white.opacity(0.35)), lineWidth: 1.5)
             case .dots:
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 6, lineCap: .round, dash: [0.1, 8]))
+            case .dotsMetal:
+                // 金属の玉：色の玉に、光の当たった白い点を重ねる
+                ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 7, lineCap: .round, dash: [0.1, 9]))
+                ctx.stroke(path.offsetBy(dx: -1.2, dy: -1.4), with: .color(Color.white.opacity(0.85)),
+                           style: StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: [0.1, 9]))
             case .voxelSimple, .voxel, .voxelMetal:
                 // 曲線をマス目にそろえて四角を並べる
                 let cell: CGFloat = 6
