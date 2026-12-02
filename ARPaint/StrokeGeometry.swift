@@ -244,7 +244,7 @@ struct Mesh {
 
     /// 筒の端を閉じる丸いフタ（半球）。点 i の輪と同じ向き・同じ数の辺でつなぐ
     mutating func addDome(_ pts: [V3], _ f: Frames, at i: Int, outward: Float, radius r: Float,
-                          sides: Int, rings: Int = 5) {
+                          sides: Int, rings: Int = 5, noise: Float = 0, seed: Int = 0) {
         guard i < pts.count, i < f.t.count, r > 0 else { return }
         let axis = f.t[i] * outward
         let base = UInt32(pos.count)
@@ -255,7 +255,10 @@ struct Mesh {
             for s in 0..<sides {
                 let a = Float(s) / Float(sides) * 2 * .pi
                 let d = cos(a) * f.n[i] + sin(a) * f.b[i]
-                pos.append(pts[i] + d * ringR + axis * off)
+                // 筒の太さの揺れ（ざらつき）と同じ揺れでつなぎ、先に向かってなめらかに丸くする
+                var wob: Float = 1
+                if noise > 0 { wob = 1 + noise * (hash01(i &* 131 &+ s, seed) * 2 - 1) * cos(phi) }
+                pos.append(pts[i] + d * ringR * wob + axis * off)
                 nor.append(safeNormalize(d * cos(phi) + axis * sin(phi), axis))
                 if let pc = pointColors { col.append(pc[i]) }
             }
@@ -1173,13 +1176,13 @@ final class Stroke {
         }
 
         // 筒の始まり（全体の最初の点）と終わり（今いちばん新しい点）を丸く閉じる
-        func closeEnds(_ m: inout Mesh, sides: Int, radius: (Int) -> Float) {
+        func closeEnds(_ m: inout Mesh, sides: Int, noise: Float = 0, radius: (Int) -> Float) {
             guard n >= 2 else { return }
             if range.lowerBound == 0 {
-                m.addDome(pts, f, at: 0, outward: -1, radius: radius(0), sides: sides)
+                m.addDome(pts, f, at: 0, outward: -1, radius: radius(0), sides: sides, noise: noise, seed: seed)
             }
             if range.upperBound == n {
-                m.addDome(pts, f, at: n - 1, outward: 1, radius: radius(n - 1), sides: sides)
+                m.addDome(pts, f, at: n - 1, outward: 1, radius: radius(n - 1), sides: sides, noise: noise, seed: seed)
             }
         }
 
@@ -1403,7 +1406,7 @@ final class Stroke {
             m.addTube(pts, f, range, sides: shapeParams == nil ? 5 : 8, noise: pencilNoise, seed: seed,
                       radius: { pr * taper($0, 0.5, 4) })
             // 描き始めと終わりを半球で閉じる
-            closeEnds(&m, sides: shapeParams == nil ? 5 : 8) { pr * taper($0, 0.5, 4) }
+            closeEnds(&m, sides: shapeParams == nil ? 5 : 8, noise: pencilNoise) { pr * taper($0, 0.5, 4) }
             emit(m, 0)
 
         case .watercolor:
@@ -1422,6 +1425,8 @@ final class Stroke {
             core.addTube(pts, f, range, sides: 8, radius: { r * 0.75 * taper($0, 0.5, 4) })
             // 芯の描き始めと終わりを半球で閉じる
             closeEnds(&core, sides: 8) { r * 0.75 * taper($0, 0.5, 4) }
+            // 外側の光も半球で閉じる
+            closeEnds(&glow, sides: 8) { r * 2.4 * taper($0, 0.5, 4) }
             glow.addTube(pts, f, range, sides: 8, radius: { r * 2.4 * taper($0, 0.5, 4) })
             emit(core, 0)
             emit(glow, 1, 10)
