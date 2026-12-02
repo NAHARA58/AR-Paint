@@ -1,6 +1,6 @@
 name: ARPaint
 options:
-  bundleIdPrefix: com.example
+  bundleIdPrefix: com.nahara
   deploymentTarget:
     iOS: "16.0"
 targets:
@@ -12,7 +12,8 @@ targets:
     info:
       path: ARPaint/Info.plist
       properties:
-        CFBundleDisplayName: ARペイント
+        CFBundleDisplayName: 3D AR Paint
+        ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: 空間に絵を描くためにカメラを使用します
         NSPhotoLibraryAddUsageDescription: 描いた絵や動画を写真に保存します
         UILaunchScreen: {}
@@ -21,7 +22,7 @@ targets:
         UIStatusBarHidden: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.example.arpaint
+        PRODUCT_BUNDLE_IDENTIFIER: com.nahara.arpaint
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         TARGETED_DEVICE_FAMILY: "1"
         SWIFT_VERSION: "5.0"
