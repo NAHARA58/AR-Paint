@@ -1359,9 +1359,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// 2段・左揃え
     /// 上段 [横回転][縦回転][立体回転]
     /// 下段 [コピー][ペースト][パレット][削除]
-    private func sideHandleScreens(for ss: [Stroke], ray: CameraRay)
+    private func rawSideHandleScreens(for ss: [Stroke], ray: CameraRay)
         -> (copy: CGPoint, pitch: CGPoint, tilt: CGPoint, delete: CGPoint, paste: CGPoint, palette: CGPoint)? {
-        guard let rh = rotateHandleScreen(for: ss, ray: ray) else { return nil }
+        guard let rh = rawRotateHandleScreen(for: ss, ray: ray) else { return nil }
         let d = handleDiameter(for: ss, at: rh, ray: ray)
         func at(_ k: CGFloat, row: CGFloat) -> CGPoint { CGPoint(x: rh.x + d * k, y: rh.y + d * 1.3 * row) }
         return (at(0, row: 1), at(1.3, row: 0), at(2.6, row: 0), at(3.9, row: 1), at(1.3, row: 1), at(2.6, row: 1))
@@ -1535,8 +1535,73 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                          ray.point(at: side.tilt, depth: depth))
     }
 
-    /// 横回転ハンドル（列の左端）の画面上の位置：線（グループなら全体）の上側
+    // MARK: 操作アイコンの位置（手ぶれでアイコンが揺れないように、空間に置いたまま保つ）
+
+    /// アイコン（横回転・縦回転・立体回転・コピー・ペースト・パレット・削除）を空間に置いた位置
+    private struct IconCache {
+        var key: [ObjectIdentifier]
+        var world: [V3]
+        var moving: Bool
+    }
+    private var iconCache: IconCache?
+
+    private func iconTargets(for ss: [Stroke], ray: CameraRay) -> [CGPoint]? {
+        guard let rh = rawRotateHandleScreen(for: ss, ray: ray),
+              let side = rawSideHandleScreens(for: ss, ray: ray) else { return nil }
+        return [rh, side.pitch, side.tilt, side.copy, side.paste, side.palette, side.delete]
+    }
+
+    /// 1コマに1回：アイコンの置き場所を更新する。
+    /// 少しのカメラの揺れでは動かさず、線から大きく離れたり画面の範囲を出たりしたときだけ、なめらかに移す
+    private func updateIconCache(for ss: [Stroke], ray: CameraRay) {
+        guard !ss.isEmpty, let targets = iconTargets(for: ss, ray: ray) else { iconCache = nil; return }
+        let depth = max(0.1, ray.depth(of: center(of: ss)))
+        let targetWorld = targets.map { ray.point(at: $0, depth: depth) }
+        let key = ss.map { ObjectIdentifier($0) }
+        guard var c = iconCache, c.key == key, c.world.count == targetWorld.count,
+              let shown = ray.screen(c.world[0]) else {
+            iconCache = IconCache(key: key, world: targetWorld, moving: false)
+            return
+        }
+        let d = handleDiameter(for: ss, at: targets[0], ray: ray)
+        let dist = hypot(shown.x - targets[0].x, shown.y - targets[0].y)
+        lock.lock(); let topLim = iconTopLimit, botLim = iconBottomLimit; lock.unlock()
+        let lowest = ray.screen(c.world[6]).map { $0.y } ?? .infinity
+        let outside = shown.y - d * 0.5 < topLim + 4 || (botLim.isFinite && lowest + d * 0.5 > botLim)
+            || shown.x < 0 || shown.x > ray.size.width
+        if dist > d * 1.2 || outside { c.moving = true }
+        if c.moving {
+            if dist < 1.5 {
+                c.world = targetWorld
+                c.moving = false
+            } else {
+                c.world = zip(c.world, targetWorld).map { simd_mix($0, $1, V3(repeating: 0.3)) }
+            }
+        }
+        iconCache = c
+    }
+
+    /// 画面上のアイコン位置（置いた位置を今のカメラで見た場所）
+    private func shownIcons(for ss: [Stroke], ray: CameraRay) -> [CGPoint]? {
+        if let c = iconCache, c.key == ss.map({ ObjectIdentifier($0) }) {
+            let pts = c.world.compactMap { ray.screen($0) }
+            if pts.count == c.world.count { return pts }
+        }
+        return iconTargets(for: ss, ray: ray)
+    }
+
     private func rotateHandleScreen(for ss: [Stroke], ray: CameraRay) -> CGPoint? {
+        shownIcons(for: ss, ray: ray)?.first
+    }
+
+    private func sideHandleScreens(for ss: [Stroke], ray: CameraRay)
+        -> (copy: CGPoint, pitch: CGPoint, tilt: CGPoint, delete: CGPoint, paste: CGPoint, palette: CGPoint)? {
+        guard let p = shownIcons(for: ss, ray: ray), p.count == 7 else { return nil }
+        return (p[3], p[1], p[2], p[6], p[4], p[5])
+    }
+
+    /// 横回転ハンドル（列の左端）の画面上の位置：線（グループなら全体）の上側
+    private func rawRotateHandleScreen(for ss: [Stroke], ray: CameraRay) -> CGPoint? {
         var minY = CGFloat.infinity, minX = CGFloat.infinity, maxX = -CGFloat.infinity
         for s in ss {
             let pts = s.points
@@ -1935,6 +2000,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             }
         } else if editing, !targets.isEmpty, let ray {
             // つまむ・ひねる操作中は隠す
+            updateIconCache(for: targets, ray: ray)
             if case .pinch = drag?.kind {} else if let rh = rotateHandleScreen(for: targets, ray: ray),
                                                      let side = sideHandleScreens(for: targets, ray: ray) {
                 let depth = max(0.1, ray.depth(of: center(of: targets)))
