@@ -56,6 +56,10 @@ struct ContentView: View {
                     Spacer()
                 }
                 .padding(.top, -4)
+                // 操作アイコンはこの下端より上に出さない
+                .background(GeometryReader { g in
+                    Color.clear.preference(key: IconTopLimitKey.self, value: g.frame(in: .global).maxY)
+                })
                 if paint.restoring {
                     // 保存した作品を元の場所に戻すため、部屋を認識している途中
                     VStack(spacing: 10) {
@@ -100,9 +104,18 @@ struct ContentView: View {
                 if paint.editMode && paint.recolorOpen {
                     recolorPanel
                         .transition(.move(edge: .bottom).combined(with: .opacity))
+                        .background(GeometryReader { g in
+                            Color.clear.preference(key: IconBottomLimitKey.self, value: g.frame(in: .global).minY)
+                        })
                 }
                 bottomPanel
+                    // 操作アイコンはパネルの上端より下に出さない
+                    .background(GeometryReader { g in
+                        Color.clear.preference(key: IconBottomLimitKey.self, value: g.frame(in: .global).minY)
+                    })
             }
+            .onPreferenceChange(IconTopLimitKey.self) { paint.setIconLimits(top: $0, bottom: nil) }
+            .onPreferenceChange(IconBottomLimitKey.self) { paint.setIconLimits(top: nil, bottom: $0) }
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
             .animation(.easeOut(duration: 0.2), value: paint.toast)
@@ -934,4 +947,16 @@ struct GradientEditor: View {
         .presentationDetents([.medium])
         .preferredColorScheme(.dark)
     }
+}
+
+
+/// 選択中の操作アイコンを置いてよい範囲（上の端・下の端）を画面から測る
+struct IconTopLimitKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+}
+
+struct IconBottomLimitKey: PreferenceKey {
+    static var defaultValue: CGFloat = .infinity
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = min(value, nextValue()) }
 }

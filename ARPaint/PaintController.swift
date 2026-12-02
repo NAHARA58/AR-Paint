@@ -243,6 +243,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private let lock = NSLock()
     private var pending: [Command] = []
     private var viewportSize: CGSize = .zero
+    /// 操作アイコンを置いてよい範囲（画面の上から何ptまで・どこより上まで）
+    private var iconTopLimit: CGFloat = 0
+    private var iconBottomLimit: CGFloat = .infinity
 
     // MARK: 描画スレッドだけが触る状態
 
@@ -489,6 +492,13 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// 画面に映っている線をまとめて選ぶ
     func selectVisible() { enqueue(.selectVisible) }
     func makeGroup() { enqueue(.group) }
+    /// 操作アイコンを置いてよい範囲を設定（言語ボタンの下〜下のパネルの上）
+    func setIconLimits(top: CGFloat?, bottom: CGFloat?) {
+        lock.lock()
+        if let top { iconTopLimit = top }
+        if let bottom { iconBottomLimit = bottom }
+        lock.unlock()
+    }
     /// 選んでいる線（グループ・複数選択はまとめて）の色を変える
     func recolorSelection(_ c: Color, rainbow: Bool) { enqueue(.recolor(UIColor(c), rainbow: rainbow, ramp: nil)) }
     /// 選んでいる線を、今のグラデーションにする
@@ -1543,7 +1553,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         // アイコンは2段（幅は丸 約4個分）。線の上に置き、真ん中にそろえ、画面からはみ出さないようにずらす
         let cx = (minX + maxX) / 2
         let d = handleDiameter(for: ss, at: CGPoint(x: cx, y: max(70, minY - 48)), ray: ray)
-        let y = max(70, minY - 48 - d * 1.3)
+        // 言語ボタンより下、下のパネルより上に収める（線が画面からはみ出していても）
+        lock.lock(); let topLim = iconTopLimit, botLim = iconBottomLimit; lock.unlock()
+        let top = max(70, topLim + 14) + d * 0.5
+        let bottom = (botLim.isFinite ? botLim - 10 : ray.size.height - 200) - d * 0.5 - d * 1.3
+        let y = max(top, min(bottom, minY - 48 - d * 1.3))
         let span = d * 3.9
         let margin = d * 0.7
         let x0 = min(max(cx - span / 2, margin), max(margin, ray.size.width - margin - span))
