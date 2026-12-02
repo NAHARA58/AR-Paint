@@ -342,7 +342,26 @@ enum BrushMaterials {
     private static var gradientMetalCache: [String: [SCNMaterial]] = [:]
     static let gradientBands = 16
 
+    /// 作った材質の使い回し（同じブラシ・同じ色なら同じ材質）。
+    /// 金属は映り込みの画像を毎回作ると重く、調整中に線を作り直すたびに作るとメモリが足りなくなるため
+    private static var cache: [String: [SCNMaterial]] = [:]
+    private static let cacheLock = NSLock()
+
     static func make(_ brush: Brush, _ c: UIColor, rainbow: Bool = false, ramp: ColorRamp? = nil) -> [SCNMaterial] {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        let colorKey = c.getRed(&r, green: &g, blue: &b, alpha: &a)
+            ? String(format: "%.4f,%.4f,%.4f,%.4f", r, g, b, a) : c.description
+        let key = "\(brush.rawValue)|\(colorKey)|\(rainbow)|\(ramp.map { "\($0.colors)" } ?? "-")"
+        cacheLock.lock()
+        if let ms = cache[key] { cacheLock.unlock(); return ms }
+        cacheLock.unlock()
+        let ms = makeNew(brush, c, rainbow: rainbow, ramp: ramp)
+        cacheLock.lock(); cache[key] = ms; cacheLock.unlock()
+        return ms
+    }
+
+    /// 新しく材質を作る（手を加えてよい、ほかの線と共有していない材質）
+    private static func makeNew(_ brush: Brush, _ c: UIColor, rainbow: Bool = false, ramp: ColorRamp? = nil) -> [SCNMaterial] {
         if let ramp, brush == .metallic || brush == .voxelMetal || brush == .dotsMetal {
             // 金属は映り込みが色を消すので、グラデーションの色ごとの金属材質を使い分ける
             let key = "\(ramp.colors)"
@@ -356,7 +375,7 @@ enum BrushMaterials {
         // 色の不透明度（カラーピッカーで設定）：不透明な色で作ってから全体を透かす（レインボーは対象外）
         let alpha = c.cgColor.alpha
         if !rainbow && alpha < 0.995 {
-            let ms = make(brush, c.withAlphaComponent(1))
+            let ms = makeNew(brush, c.withAlphaComponent(1))
             for m in ms {
                 // 材質の透明度の設定だけでは効かないブラシがあるので、シェーダーで直接透かす
                 let total = max(0.02, m.transparency * alpha)
@@ -376,7 +395,7 @@ enum BrushMaterials {
             case .metallic, .voxelMetal, .dotsMetal: return rainbowMetal
             case .marker, .watercolor:
                 // 頂点カラーだと透明度が効かないので、シェーダーで透けさせる
-                let ms = make(brush, w)
+                let ms = makeNew(brush, w)
                 for m in ms {
                     let a = brush == .marker ? 0.7 : m.transparency
                     m.transparency = 1
