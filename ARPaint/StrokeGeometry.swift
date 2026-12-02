@@ -1261,8 +1261,28 @@ final class Stroke {
 
         switch brush {
         case .brush:
+            // 筆で描いたように、描き始めと描き終わりを細くすぼませる。
+            // 点の数ではなく線の長さで細くするので、速く描いても遅く描いても同じ形になる
+            var arc = [Float](repeating: 0, count: n)
+            for i in 1..<max(1, n) { arc[i] = arc[i - 1] + simd_distance(pts[i - 1], pts[i]) }
+            let total = arc[max(0, n - 1)]
+            var startLen = r * 5, endLen = r * 10
+            if finished, startLen + endLen > total * 0.9, total > 0 {
+                // 短い線は、すぼまりが線の中に収まるよう縮める
+                let k = total * 0.9 / (startLen + endLen)
+                startLen *= k; endLen *= k
+            }
+            func brushTip(_ i: Int) -> Float {
+                let a = startLen > 0 ? min(1, arc[i] / startLen) : 1
+                let b = finished && endLen > 0 ? min(1, (total - arc[i]) / endLen) : 1
+                let t = min(a, b)
+                // 先は細く、根元に向かってふっくら
+                return 0.06 + 0.94 * pow(t, 0.65)
+            }
             var m = mesh()
-            m.addTube(pts, f, range, sides: 10, radius: { r * taper($0, 0.2) })
+            m.addTube(pts, f, range, sides: 10, radius: { r * brushTip($0) })
+            // とがった先の小さな穴を閉じる
+            closeEnds(&m, sides: 10) { r * brushTip($0) }
             emit(m, 0)
 
         case .metallic:
@@ -1382,6 +1402,8 @@ final class Stroke {
             let pencilNoise: Float = shapeParams == nil ? 0.3 : 0
             m.addTube(pts, f, range, sides: shapeParams == nil ? 5 : 8, noise: pencilNoise, seed: seed,
                       radius: { pr * taper($0, 0.5, 4) })
+            // 描き始めと終わりを半球で閉じる
+            closeEnds(&m, sides: shapeParams == nil ? 5 : 8) { pr * taper($0, 0.5, 4) }
             emit(m, 0)
 
         case .watercolor:
@@ -1398,6 +1420,8 @@ final class Stroke {
         case .neon:
             var core = mesh(), glow = mesh()
             core.addTube(pts, f, range, sides: 8, radius: { r * 0.75 * taper($0, 0.5, 4) })
+            // 芯の描き始めと終わりを半球で閉じる
+            closeEnds(&core, sides: 8) { r * 0.75 * taper($0, 0.5, 4) }
             glow.addTube(pts, f, range, sides: 8, radius: { r * 2.4 * taper($0, 0.5, 4) })
             emit(core, 0)
             emit(glow, 1, 10)
