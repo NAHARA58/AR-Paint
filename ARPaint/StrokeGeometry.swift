@@ -1176,6 +1176,30 @@ final class Stroke {
         }
 
         // 筒の始まり（全体の最初の点）と終わり（今いちばん新しい点）を丸く閉じる
+        /// ドットの玉を置く場所（点の番号と位置）。
+        /// 直線・曲線は、線の長さに沿って等間隔に置き、玉と玉の間を玉の半分あける（カーブでもくっつかない）
+        func dotSpots() -> [(Int, V3)] {
+            guard shapeParams != nil, n >= 2 else {
+                return own.filter { $0 % 4 == 0 }.map { ($0, pts[$0]) }
+            }
+            let dia = r * 1.1 * 2
+            let step = dia * 1.5
+            var spots: [(Int, V3)] = []
+            if own.contains(0) { spots.append((0, pts[0])) }
+            var next = step, acc: Float = 0
+            for i in 1..<n {
+                let a = pts[i - 1], b = pts[i]
+                let seg = simd_distance(a, b)
+                while seg > 0, acc + seg >= next {
+                    let t = (next - acc) / seg
+                    if own.contains(i - 1) { spots.append((i - 1, a + (b - a) * t)) }
+                    next += step
+                }
+                acc += seg
+            }
+            return spots
+        }
+
         func closeEnds(_ m: inout Mesh, sides: Int, noise: Float = 0, radius: (Int) -> Float) {
             guard n >= 2 else { return }
             if range.lowerBound == 0 {
@@ -1441,17 +1465,17 @@ final class Stroke {
 
         case .dots:
             var m = Mesh()
-            for i in own where i % 4 == 0 {
-                m.addSphere(pts[i], r * 1.1, color: pcs?[i])
+            for (i, p) in dotSpots() {
+                m.addSphere(p, r * 1.1, color: pcs?[i])
             }
             emit(m, 0)
 
         case .dotsMetal:
             // 金属の玉。レインボー・グラデーションは玉ごとにその色の金属を使う
             var ms = [Mesh](repeating: Mesh(), count: max(1, materials.count))
-            for i in own where i % 4 == 0 {
+            for (i, p) in dotSpots() {
                 let b = rainbow && materials.count > 1 ? hueBand(i) : 0
-                ms[b].addSphere(pts[i], r * 1.1, lat: 10, lon: 16)
+                ms[b].addSphere(p, r * 1.1, lat: 10, lon: 16)
             }
             for (bi, m) in ms.enumerated() { emit(m, bi) }
         }
