@@ -1,3 +1,4 @@
 "CFBundleDisplayName" = "3D AR Paint";
 "NSCameraUsageDescription" = "使用相机在空间中绘画。";
 "NSPhotoLibraryAddUsageDescription" = "将你的绘画和视频保存到照片。";
+"NSMicrophoneUsageDescription" = "麦克风用于为你录制的视频添加声音。";

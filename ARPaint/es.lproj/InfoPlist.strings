@@ -1,3 +1,4 @@
 "CFBundleDisplayName" = "3D AR Paint";
 "NSCameraUsageDescription" = "La cámara se usa para dibujar en el espacio.";
 "NSPhotoLibraryAddUsageDescription" = "Guarda tus dibujos y videos en Fotos.";
+"NSMicrophoneUsageDescription" = "El micrófono se usa para añadir sonido a los videos que grabas.";

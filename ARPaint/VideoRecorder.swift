@@ -24,6 +24,9 @@ final class VideoRecorder {
     private let lock = NSLock()
     private var accepting = true
 
+    /// 最初のコマを撮った時刻（音声と合わせるため。CACurrentMediaTime と同じ時計）
+    private(set) var videoStartHost: CFTimeInterval?
+
     // 描画スレッドだけが触る
     private var startTime: TimeInterval?
     private var lastTime: TimeInterval = -1
@@ -114,7 +117,10 @@ final class VideoRecorder {
         guard let cvTexture, let texture = CVMetalTextureGetTexture(cvTexture),
               let cb = commandQueue.makeCommandBuffer() else { return }
 
-        if startTime == nil { startTime = time }
+        if startTime == nil {
+            startTime = time
+            videoStartHost = CACurrentMediaTime()
+        }
         lastTime = time
         let pts = CMTime(seconds: time - (startTime ?? time), preferredTimescale: 600)
 
@@ -166,6 +172,45 @@ final class VideoRecorder {
         }
     }
 
+    /// 映像だけの動画に音声を重ねた動画を作る。audioOffset：映像の始まりから見た音声の始まり（秒）
+    static func merge(video: URL, audio: URL, audioOffset: Double, completion: @escaping (URL?) -> Void) {
+        let vAsset = AVURLAsset(url: video)
+        let aAsset = AVURLAsset(url: audio)
+        let comp = AVMutableComposition()
+        guard let vt = vAsset.tracks(withMediaType: .video).first,
+              let cvt = comp.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { completion(nil); return }
+        let vDur = vAsset.duration
+        do {
+            try cvt.insertTimeRange(CMTimeRange(start: .zero, duration: vDur), of: vt, at: .zero)
+        } catch { completion(nil); return }
+        cvt.preferredTransform = vt.preferredTransform
+
+        if let at = aAsset.tracks(withMediaType: .audio).first,
+           let cat = comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) {
+            let aDur = aAsset.duration.seconds
+            // 音声が映像より先に始まっていたら、その分を切る。後なら、その分ずらして置く
+            let skip = max(0, -audioOffset)
+            let place = max(0, audioOffset)
+            let len = min(aDur - skip, vDur.seconds - place)
+            if len > 0.05 {
+                let src = CMTimeRange(start: CMTime(seconds: skip, preferredTimescale: 48000),
+                                      duration: CMTime(seconds: len, preferredTimescale: 48000))
+                try? cat.insertTimeRange(src, of: at, at: CMTime(seconds: place, preferredTimescale: 48000))
+            }
+        }
+
+        let out = FileManager.default.temporaryDirectory.appendingPathComponent("ARPaint-\(UUID().uuidString).mp4")
+        guard let export = AVAssetExportSession(asset: comp, presetName: AVAssetExportPresetPassthrough) else {
+            completion(nil); return
+        }
+        export.outputURL = out
+        export.outputFileType = .mp4
+        export.exportAsynchronously {
+            completion(export.status == .completed ? out : nil)
+        }
+    }
+
     /// 写真アプリに保存して、一時ファイルを消す
     static func saveToPhotos(_ url: URL, completion: @escaping (Bool) -> Void) {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
@@ -181,5 +226,69 @@ final class VideoRecorder {
                 completion(ok)
             })
         }
+    }
+}
+
+
+/// 録画中の音声をマイクから録る（ほかのアプリの音楽は止めない）
+final class AudioCapture {
+    let url: URL
+    private let engine = AVAudioEngine()
+    private var file: AVAudioFile?
+    private let lock = NSLock()
+    /// 最初の音を録った時刻（CACurrentMediaTime と同じ時計）
+    private var startHost: CFTimeInterval?
+
+    /// マイクの使用が許可されているときだけ使う
+    init?() {
+        url = FileManager.default.temporaryDirectory.appendingPathComponent("ARPaint-\(UUID().uuidString).m4a")
+        let session = AVAudioSession.sharedInstance()
+        do {
+            // 音楽を流したままにして、その音も一緒に録る
+            try session.setCategory(.playAndRecord, mode: .videoRecording,
+                                    options: [.mixWithOthers, .defaultToSpeaker, .allowBluetoothA2DP])
+            try session.setActive(true)
+        } catch { return nil }
+        let input = engine.inputNode
+        let fmt = input.outputFormat(forBus: 0)
+        guard fmt.sampleRate > 0, fmt.channelCount > 0 else { return nil }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: fmt.sampleRate,
+            AVNumberOfChannelsKey: fmt.channelCount,
+            AVEncoderBitRateKey: 128_000,
+        ]
+        guard let f = try? AVAudioFile(forWriting: url, settings: settings,
+                                       commonFormat: fmt.commonFormat, interleaved: fmt.isInterleaved) else { return nil }
+        file = f
+        input.installTap(onBus: 0, bufferSize: 4096, format: fmt) { [weak self] buffer, when in
+            guard let self else { return }
+            self.lock.lock(); defer { self.lock.unlock() }
+            if self.startHost == nil {
+                self.startHost = when.isHostTimeValid ? AVAudioTime.seconds(forHostTime: when.hostTime) : CACurrentMediaTime()
+            }
+            try? self.file?.write(from: buffer)
+        }
+        engine.prepare()
+        do { try engine.start() } catch {
+            input.removeTap(onBus: 0)
+            return nil
+        }
+    }
+
+    /// 止めて、録れたファイルと始まりの時刻を返す
+    func stop() -> (url: URL, startHost: CFTimeInterval)? {
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        lock.lock()
+        file = nil   // 閉じてファイルを仕上げる
+        let start = startHost
+        lock.unlock()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        guard let start else {
+            try? FileManager.default.removeItem(at: url)
+            return nil
+        }
+        return (url, start)
     }
 }

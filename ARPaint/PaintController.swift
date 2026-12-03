@@ -1,4 +1,5 @@
 import ARKit
+import AVFoundation
 import SceneKit
 import SwiftUI
 import UIKit
@@ -186,6 +187,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     @Published private(set) var recordingSeconds = 0
 
     private var recorder: VideoRecorder?
+    /// 録画中の音声（メインスレッドだけが触る）
+    private var audioCapture: AudioCapture?
     private var recordTimer: Timer?
 
     let sceneView = PaintSceneView(frame: .zero)
@@ -416,10 +419,29 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         }
         lock.lock(); recorder = rec; lock.unlock()
         isRecording = true
+        startAudioIfAllowed()
         recordingSeconds = 0
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         recordTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             self?.recordingSeconds += 1
+        }
+    }
+
+    /// マイクが許可されていれば音声も録る（許可しないときは音なしで録画）
+    private func startAudioIfAllowed() {
+        let session = AVAudioSession.sharedInstance()
+        switch session.recordPermission {
+        case .granted:
+            audioCapture = AudioCapture()
+        case .undetermined:
+            session.requestRecordPermission { [weak self] ok in
+                DispatchQueue.main.async {
+                    guard ok, let self, self.isRecording, self.audioCapture == nil else { return }
+                    self.audioCapture = AudioCapture()
+                }
+            }
+        default:
+            break
         }
     }
 
@@ -428,17 +450,40 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         recordTimer?.invalidate()
         recordTimer = nil
         isRecording = false
-        guard let rec else { return }
+        let audio = audioCapture?.stop()
+        audioCapture = nil
+        guard let rec else {
+            if let audio { try? FileManager.default.removeItem(at: audio.url) }
+            return
+        }
         showToast(L10n("動画を保存しています…", "Saving video…"))
-        rec.stop { [weak self] url in
-            guard let url else {
+        rec.stop { [weak self] videoURL in
+            guard let videoURL else {
+                if let audio { try? FileManager.default.removeItem(at: audio.url) }
                 DispatchQueue.main.async { self?.showToast(L10n("動画を保存できませんでした", "Couldn't save the video")) }
                 return
             }
-            VideoRecorder.saveToPhotos(url) { ok in
-                DispatchQueue.main.async {
-                    self?.showToast(ok ? L10n("動画を写真に保存しました", "Video saved to Photos") : L10n("写真への保存が許可されていません", "Saving to Photos isn't allowed"))
+            // 音声があれば重ねる（うまくいかなければ映像だけで保存）
+            func finish(_ url: URL) {
+                self?.savePhotosVideo(url)
+            }
+            guard let audio, let vStart = rec.videoStartHost else { finish(videoURL); return }
+            VideoRecorder.merge(video: videoURL, audio: audio.url, audioOffset: audio.startHost - vStart) { merged in
+                try? FileManager.default.removeItem(at: audio.url)
+                if let merged {
+                    try? FileManager.default.removeItem(at: videoURL)
+                    finish(merged)
+                } else {
+                    finish(videoURL)
                 }
+            }
+        }
+    }
+
+    private func savePhotosVideo(_ url: URL) {
+        VideoRecorder.saveToPhotos(url) { [weak self] ok in
+            DispatchQueue.main.async {
+                self?.showToast(ok ? L10n("動画を写真に保存しました", "Video saved to Photos") : L10n("写真への保存が許可されていません", "Saving to Photos isn't allowed"))
             }
         }
     }
