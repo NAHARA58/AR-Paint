@@ -162,8 +162,12 @@ struct ContentView: View {
 
     // MARK: 上部ボタン
 
+    /// 画面の幅が狭い機種（iPhone SE・mini など、幅375pt）では、上のボタン列が収まるように少し小さく・詰めて並べる
+    private var narrowScreen: Bool { UIScreen.main.bounds.width < 400 }
+    private var topButtonSize: CGFloat { narrowScreen ? 40 : 44 }
+
     private var topBar: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: narrowScreen ? 5 : 8) {
             circleButton("arrow.uturn.backward", disabled: !paint.canUndo) { paint.undo() }
             circleButton("arrow.uturn.forward", disabled: !paint.canRedo) { paint.redo() }
             circleButton("trash", disabled: !paint.hasStrokes) { confirmClear = true }
@@ -220,7 +224,7 @@ struct ContentView: View {
             Image(systemName: "folder.fill")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(.white)
-                .frame(width: 44, height: 44)
+                .frame(width: topButtonSize, height: topButtonSize)
                 .background(.ultraThinMaterial, in: Circle())
         }
         .accessibilityLabel(tr("保存・再開", "Save and open"))
@@ -233,7 +237,7 @@ struct ContentView: View {
             Image(systemName: "perspective")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(showGuide ? Color.black : Color.white)
-                .frame(width: 44, height: 44)
+                .frame(width: topButtonSize, height: topButtonSize)
                 .background {
                     if showGuide {
                         Circle().fill(Color.white.opacity(0.9))
@@ -252,7 +256,7 @@ struct ContentView: View {
             Image(systemName: paint.isRecording ? "stop.fill" : "video.fill")
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(paint.isRecording ? Color.red : Color.white)
-                .frame(width: 44, height: 44)
+                .frame(width: topButtonSize, height: topButtonSize)
                 .background(.ultraThinMaterial, in: Circle())
         }
         .accessibilityLabel(paint.isRecording ? tr("録画を止める", "Stop recording") : tr("録画する", "Record"))
@@ -715,7 +719,7 @@ struct ContentView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
-                .frame(width: 44, height: 44)
+                .frame(width: topButtonSize, height: topButtonSize)
                 .background(.ultraThinMaterial, in: Circle())
         }
         .foregroundStyle(.white)
