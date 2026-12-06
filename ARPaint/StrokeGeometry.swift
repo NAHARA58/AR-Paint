@@ -848,6 +848,26 @@ final class Stroke {
         rebuildAll()
     }
 
+    /// 調整中だけ使う「代わり」の線。形は元の線のものを使い回し、位置・向き・大きさだけ変えて表示する
+    /// （毎フレーム形を作り直さないので軽い。指を離したときに本物を1回だけ作る）
+    private(set) var isProxy = false
+
+    convenience init(proxyOf s: Stroke, transform t: simd_float4x4, points pts: [V3], views vs: [V3], radius r: Float) {
+        self.init(brush: s.brush, color: s.color, radius: r, nib: s.nib, rainbow: s.rainbow,
+                  ramp: s.ramp, seed: s.seed, order: s.order)
+        isProxy = true
+        groupID = s.groupID
+        rampSpan = s.rampSpan
+        points = pts
+        views = vs
+        hues = s.hues
+        finished = true
+        let look = s.node.clone()
+        look.simdTransform = t
+        look.isHidden = false
+        node.addChildNode(look)
+    }
+
     /// 色だけ変えた線（形・グループ・重なり順はそのまま）
     /// 色の位置（hues）を差し替えて作り直す。保存から戻した直線・曲線に、保存したときの色の付き方を戻すため
     func applyHues(_ h: [Float]) {
@@ -1517,7 +1537,8 @@ struct ShapeParams {
 
 extension Stroke {
     static func shape(_ sp: ShapeParams, brush: Brush, color: UIColor, radius: Float,
-                      nib: V3, rainbow: Bool = false, ramp: ColorRamp? = nil, order: Int? = nil) -> Stroke {
+                      nib: V3, rainbow: Bool = false, ramp: ColorRamp? = nil, order: Int? = nil,
+                      keepHuesOf source: Stroke? = nil) -> Stroke {
         let spacing = max(0.0015, radius * 0.6)
         let approx = simd_length(sp.c - sp.a) + simd_length(sp.b - sp.c)
         let count = min(4000, max(2, Int(ceil(approx / spacing)) + 1))
@@ -1530,26 +1551,26 @@ extension Stroke {
             let p = sp.point(Float(i) / Float(count - 1))
             st.add(p, view: safeNormalize(p - sp.origin, fallback))
         }
+        // 元の線の色の並びを引き継ぐ（形を作る前に入れて、作り直しを1回で済ませる）
+        if let src = source, src.rainbow, src.hues.count >= 2, st.points.count >= 2 {
+            let m = st.points.count, h = src.hues
+            st.hues = (0..<m).map { i in
+                let f = Float(i) / Float(m - 1) * Float(h.count - 1)
+                let k = min(h.count - 2, Int(f))
+                return h[k] + (h[k + 1] - h[k]) * (f - Float(k))
+            }
+            st.rampSpan = src.rampSpan
+        }
         st.finish()
         return st
     }
 
     /// 同じ見た目のまま、形だけ変えた線を作る
     func reshaped(_ sp: ShapeParams, radius newRadius: Float? = nil) -> Stroke {
-        let st = Stroke.shape(sp, brush: brush, color: color, radius: newRadius ?? radius, nib: nib,
-                              rainbow: rainbow, ramp: ramp, order: order)
-        st.groupID = groupID
         // 拡大縮小・回転・端の移動をしても、色の並び（レインボー・グラデーション）はそのまま保つ
-        if rainbow, hues.count >= 2, st.points.count >= 2 {
-            let m = st.points.count
-            let resampled: [Float] = (0..<m).map { i in
-                let f = Float(i) / Float(m - 1) * Float(hues.count - 1)
-                let k = min(hues.count - 2, Int(f))
-                return hues[k] + (hues[k + 1] - hues[k]) * (f - Float(k))
-            }
-            st.rampSpan = rampSpan
-            st.applyHues(resampled)
-        }
+        let st = Stroke.shape(sp, brush: brush, color: color, radius: newRadius ?? radius, nib: nib,
+                              rainbow: rainbow, ramp: ramp, order: order, keepHuesOf: self)
+        st.groupID = groupID
         return st
     }
 }

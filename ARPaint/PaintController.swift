@@ -281,6 +281,8 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         let starts: [ShapeParams?]
         let grab: V3
         var previews: [Stroke] = []
+        /// 回転・移動・拡大縮小中の変形（指を離したときに、これで本物の線を作る）
+        var xform: (center: V3, scale: Float, rotation: simd_quatf, offset: V3)?
 
         init(kind: DragKind, targets: [Stroke], grab: V3) {
             self.kind = kind
@@ -819,7 +821,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         publishSelection()
         updateHandles(ray: ray)
 
-        if changed || current?.brush.isVoxel == true || drag?.previews.contains(where: { $0.brush.isVoxel }) == true || shape?.preview?.brush.isVoxel == true {
+        if changed || current?.brush.isVoxel == true
+            || drag?.previews.contains(where: { $0.brush.isVoxel && !$0.isProxy }) == true
+            || shape?.preview?.brush.isVoxel == true {
             resolveVoxels()
         }
         if tryRestore() { changed = true }
@@ -836,7 +840,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// （ぴったり重なった面がちらつくのを防ぐ）
     private func resolveVoxels() {
         var list = strokes.filter { $0.brush.isVoxel && !$0.node.isHidden }
-        list.append(contentsOf: (drag?.previews ?? []).filter { $0.brush.isVoxel })
+        list.append(contentsOf: (drag?.previews ?? []).filter { $0.brush.isVoxel && !$0.isProxy })
         if let c = current, c.brush.isVoxel { list.append(c) }
         if let p = shape?.preview, p.brush.isVoxel { list.append(p) }
         guard list.count > 1 || list.contains(where: { !$0.hiddenVoxels.isEmpty }) else { return }
@@ -1374,6 +1378,30 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
                       hues: o.hues, radius: newRadius)
     }
 
+    /// 回転・移動・拡大縮小の途中は、形を作り直さずに元の線をそのまま動かして見せる
+    private func showMoved(center c: V3, scale k: Float, rotation rot: simd_quatf, offset: V3 = .zero) {
+        guard var d = drag else { return }
+        func tf(_ p: V3) -> V3 { c + rot.act(p - c) * k + offset }
+        // 中心へ寄せる → 拡大縮小 → 回転 → 元の位置（＋移動）へ戻す
+        var toOrigin = matrix_identity_float4x4; toOrigin.columns.3 = SIMD4(-c, 1)
+        var back = matrix_identity_float4x4; back.columns.3 = SIMD4(c + offset, 1)
+        let scaleM = simd_float4x4(diagonal: SIMD4(k, k, k, 1))
+        let t = back * simd_float4x4(rot) * scaleM * toOrigin
+        let proxies = zip(d.originals, d.starts).map { o, start -> Stroke in
+            let st = Stroke(proxyOf: o, transform: t, points: o.points.map(tf),
+                            views: o.views.map { rot.act($0) }, radius: max(0.0005, o.radius * k))
+            if var sp = start {
+                sp.a = tf(sp.a); sp.b = tf(sp.b); sp.c = tf(sp.c)
+                sp.origin = c + rot.act(sp.origin - c) + offset
+                st.shapeParams = sp
+            }
+            return st
+        }
+        d.xform = (c, k, rot, offset)
+        drag = d
+        showPreviews(proxies)
+    }
+
     /// 調整中の見た目（元の線は隠して、作り直した線を表示）
     private func showPreviews(_ list: [Stroke]) {
         guard var d = drag else { return }
@@ -1386,9 +1414,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     /// 対象の線（グループなら全部）を、全体の中心まわりに回転・拡大縮小する
     private func applyTransform(center c: V3, scale: Float, rotation rot: simd_quatf) {
-        guard let d = drag else { return }
+        guard drag != nil else { return }
         let k = max(0.05, min(20, scale))
-        showPreviews(zip(d.originals, d.starts).map { transformed($0.0, $0.1, center: c, scale: k, rotation: rot) })
+        showMoved(center: c, scale: k, rotation: rot)
     }
 
     /// 画面上でのハンドルの丸の直径（pt）
@@ -1715,9 +1743,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             // 線そのもの（グループなら全部）を平行に動かす
             let target = ray.point(at: p, depth: ray.depth(of: d.grab))
             let delta = target - d.grab
-            showPreviews(zip(d.originals, d.starts).map {
-                transformed($0.0, $0.1, center: .zero, scale: 1, rotation: identity, offset: delta)
-            })
+            showMoved(center: .zero, scale: 1, rotation: identity, offset: delta)
         case .handle(let i):
             // 1本の線の〇：直線・曲線は端や曲がりを動かす、フリーハンドは反対の端を基準に伸び縮み
             let o = d.original
@@ -1752,11 +1778,20 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     /// 調整を確定。形が変わったら true
     private func commitDrag() -> Bool {
-        guard let d = drag else { return false }
+        guard var d = drag else { return false }
         drag = nil
         frozenHandles = nil
         pressedIcon = nil
         d.originals.forEach { $0.node.isHidden = false }
+        // 動かしている間は「代わり」の線だったので、ここで本物の線を1回だけ作る
+        if let x = d.xform, d.previews.contains(where: { $0.isProxy }) {
+            d.previews.forEach { $0.node.removeFromParentNode() }
+            let real = zip(d.originals, d.starts).map {
+                transformed($0.0, $0.1, center: x.center, scale: x.scale, rotation: x.rotation, offset: x.offset)
+            }
+            real.forEach { sceneView.scene.rootNode.addChildNode($0.node) }
+            d.previews = real
+        }
         guard !d.previews.isEmpty else { return false }
         for (o, st) in zip(d.originals, d.previews) {
             o.node.removeFromParentNode()
