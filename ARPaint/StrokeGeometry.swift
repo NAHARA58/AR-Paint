@@ -1539,6 +1539,17 @@ extension Stroke {
         let st = Stroke.shape(sp, brush: brush, color: color, radius: newRadius ?? radius, nib: nib,
                               rainbow: rainbow, ramp: ramp, order: order)
         st.groupID = groupID
+        // 拡大縮小・回転・端の移動をしても、色の並び（レインボー・グラデーション）はそのまま保つ
+        if rainbow, hues.count >= 2, st.points.count >= 2 {
+            let m = st.points.count
+            let resampled: [Float] = (0..<m).map { i in
+                let f = Float(i) / Float(m - 1) * Float(hues.count - 1)
+                let k = min(hues.count - 2, Int(f))
+                return hues[k] + (hues[k + 1] - hues[k]) * (f - Float(k))
+            }
+            st.rampSpan = rampSpan
+            st.applyHues(resampled)
+        }
         return st
     }
 }
