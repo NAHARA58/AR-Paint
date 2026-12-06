@@ -751,7 +751,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             case .paste:
                 if pasteClipboard(ray: ray) { changed = true }
             case .recolor(let c, let rb, let rp):
-                if recolorSelection(c, rainbow: rb, ramp: rp) { changed = true }
+                if recolorSelection(c, rainbow: rb, ramp: rp, ray: ray) { changed = true }
             case .pinchEnd:
                 if case .pinch = drag?.kind, commitDrag() { changed = true }
             case .undo:
@@ -1519,10 +1519,22 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     }
 
     /// 選んでいる線の色を変える（形・グループ・重なり順はそのまま）
-    private func recolorSelection(_ color: UIColor, rainbow: Bool, ramp: ColorRamp? = nil) -> Bool {
+    private func recolorSelection(_ color: UIColor, rainbow: Bool, ramp: ColorRamp? = nil, ray: CameraRay? = nil) -> Bool {
         let t = editTargets
         guard editing, drag == nil, !t.isEmpty else { return false }
-        let made = t.map { Stroke(recolorOf: $0, color: color, rainbow: rainbow, ramp: ramp) }
+        // レインボーは、選んだ線全体を、画面の左上→右下の向きに赤〜紫の7色で塗る（場所で色が決まる）
+        var spatial: [[Float]]? = nil
+        if rainbow, ramp == nil, let ray {
+            let dir = simd_normalize(ray.right - ray.up)
+            let proj = t.map { $0.points.map { simd_dot($0, dir) } }
+            let all = proj.flatMap { $0 }
+            if let lo = all.min(), let hi = all.max(), hi - lo > 1e-4 {
+                spatial = proj.map { $0.map { 0.83 * ($0 - lo) / (hi - lo) } }
+            }
+        }
+        let made = t.enumerated().map { i, s in
+            Stroke(recolorOf: s, color: color, rainbow: rainbow, ramp: ramp, hues: spatial?[i])
+        }
         for s in t { s.node.removeFromParentNode() }
         for (o, n) in zip(t, made) {
             if let i = strokes.firstIndex(where: { $0 === o }) { strokes[i] = n } else { strokes.append(n) }

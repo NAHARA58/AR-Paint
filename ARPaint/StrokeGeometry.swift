@@ -849,7 +849,15 @@ final class Stroke {
     }
 
     /// 色だけ変えた線（形・グループ・重なり順はそのまま）
-    convenience init(recolorOf s: Stroke, color: UIColor, rainbow: Bool, ramp: ColorRamp? = nil) {
+    /// 色の位置（hues）を差し替えて作り直す。保存から戻した直線・曲線に、保存したときの色の付き方を戻すため
+    func applyHues(_ h: [Float]) {
+        guard h.count == points.count, !h.isEmpty else { return }
+        hues = h
+        rebuildAll()
+    }
+
+    convenience init(recolorOf s: Stroke, color: UIColor, rainbow: Bool, ramp: ColorRamp? = nil,
+                     hues newHues: [Float]? = nil) {
         self.init(brush: s.brush, color: color, radius: s.radius, nib: s.nib, rainbow: rainbow, ramp: ramp,
                   seed: s.seed, order: s.order)
         rampSpan = s.rampSpan
@@ -857,7 +865,11 @@ final class Stroke {
         shapeParams = s.shapeParams
         points = s.points
         views = s.views
-        hues = s.hues.count == s.points.count ? s.hues : [Float](repeating: 0, count: s.points.count)
+        if let newHues, newHues.count == s.points.count {
+            hues = newHues
+        } else {
+            hues = s.hues.count == s.points.count ? s.hues : [Float](repeating: 0, count: s.points.count)
+        }
         finished = true
         chunkStarts = [0]
         while points.count - chunkStarts[chunkStarts.count - 1] > Stroke.chunkSize {

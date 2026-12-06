@@ -88,6 +88,8 @@ extension Stroke {
             let st = Stroke.shape(sp, brush: brush, color: color, radius: s.radius, nib: nib, rainbow: s.rainbow,
                                   ramp: s.ramp)
             st.groupID = s.group
+            // 選択モードで付けたレインボー（場所で決まる色）も、保存したとおりに戻す
+            if s.rainbow, s.ramp == nil { st.applyHues(s.hues) }
             return st
         }
         let pts = unflat(s.points).map(tf)
