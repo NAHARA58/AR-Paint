@@ -764,7 +764,10 @@ struct BrushPicker: View {
                     }
                 }
                 .listRowBackground(b == selected ? Color.accentColor.opacity(0.2) : Color(.secondarySystemGroupedBackground))
+                // iOS 26 の新しい見た目では行の上下の余白が広がるので、以前の高さ（44pt）に戻す
+                .listRowInsets(EdgeInsets(top: 7, leading: 20, bottom: 7, trailing: 20))
             }
+            .environment(\.defaultMinListRowHeight, 44)
             .navigationTitle(tr("ブラシ", "Brushes"))
             .navigationBarTitleDisplayMode(.inline)
         }
