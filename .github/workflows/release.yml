@@ -42,18 +42,19 @@ jobs:
           mkdir -p "$RUNNER_TEMP/keys"
           printf '%s\n' "$ASC_KEY_P8" > "$RUNNER_TEMP/keys/AuthKey.p8"
 
-      - name: Archive (signed)
+      - name: Archive (unsigned)
         run: |
+          # 署名はアップロード時に Apple のクラウド署名で行う。
+          # ここで署名すると毎回新しい開発用証明書が作られ、上限に達して失敗するため
           xcodebuild -project ARPaint.xcodeproj -scheme ARPaint \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             -archivePath build/ARPaint.xcarchive \
-            DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_STYLE=Automatic \
+            DEVELOPMENT_TEAM="$TEAM_ID" \
             CURRENT_PROJECT_VERSION=${{ github.run_number }} \
-            -allowProvisioningUpdates \
-            -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8" \
-            -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
-            archive
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            archive 2>&1 | tee archive.log; rc=${PIPESTATUS[0]}
+          grep -E "error:" archive.log | sort -u | head -20 | while read -r l; do echo "::error::$l"; done
+          exit $rc
 
       - name: Export and upload to App Store Connect
         run: |
@@ -75,7 +76,9 @@ jobs:
             -allowProvisioningUpdates \
             -authenticationKeyPath "$RUNNER_TEMP/keys/AuthKey.p8" \
             -authenticationKeyID "$ASC_KEY_ID" \
-            -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" 2>&1 | tee export.log; rc=${PIPESTATUS[0]}
+          grep -iE "error|fail" export.log | sort -u | head -20 | while read -r l; do echo "::error::$l"; done
+          exit $rc
 
       - name: Remove API key
         if: always()
