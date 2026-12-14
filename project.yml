@@ -13,6 +13,8 @@ targets:
       path: ARPaint/Info.plist
       properties:
         CFBundleDisplayName: 3D AR Paint
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false
         NSCameraUsageDescription: 空間に絵を描くためにカメラを使用します
         NSPhotoLibraryAddUsageDescription: 描いた絵や動画を写真に保存します
