@@ -10,7 +10,6 @@ struct ARViewContainer: UIViewRepresentable {
 struct ContentView: View {
     @StateObject private var paint = PaintController()
     @State private var confirmClear = false
-    @State private var confirmSwitchCamera = false
     @State private var panelOpen = true
     @State private var showBrushes = false
     @State private var confirmOpen = false
@@ -54,9 +53,6 @@ struct ContentView: View {
                 topBar
                 HStack {
                     languageButton
-                    if PaintController.frontCameraSupported {
-                        cameraSwitchButton
-                    }
                     Spacer()
                 }
                 .padding(.top, -4)
@@ -135,11 +131,6 @@ struct ContentView: View {
             paint.start()
         }
         .onDisappear { paint.pause() }
-        .confirmationDialog(tr("カメラを切り替えると、描いた線は消えます。切り替えますか？", "Switching the camera erases your lines. Switch?"),
-                            isPresented: $confirmSwitchCamera, titleVisibility: .visible) {
-            Button(tr("切り替える", "Switch"), role: .destructive) { paint.switchCamera() }
-            Button(tr("キャンセル", "Cancel"), role: .cancel) {}
-        }
         .confirmationDialog(tr("すべての線を消しますか？", "Erase all lines?"), isPresented: $confirmClear, titleVisibility: .visible) {
             Button(tr("すべて消す", "Erase all"), role: .destructive) { paint.clear() }
             Button(tr("消して位置もリセット", "Erase and reset position"), role: .destructive) { paint.resetWorld() }
@@ -188,27 +179,6 @@ struct ContentView: View {
                 .disabled(paint.isRecording)
                 .opacity(paint.isRecording ? 0.4 : 1)
         }
-    }
-
-    /// 外カメラ ⇄ インカメラの切り替え（線があるときは確認してから）
-    private var cameraSwitchButton: some View {
-        Button {
-            if paint.hasStrokes { confirmSwitchCamera = true } else { paint.switchCamera() }
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.triangle.2.circlepath.camera")
-                    .font(.system(size: 13, weight: .semibold))
-                Text(paint.frontCamera ? tr("インカメラ", "Front") : tr("外カメラ", "Back"))
-                    .font(.system(size: 13, weight: .semibold))
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 11)
-            .frame(height: 30)
-            .background(.ultraThinMaterial, in: Capsule())
-        }
-        .accessibilityLabel(tr("カメラを切り替える", "Switch camera"))
-        .disabled(paint.isRecording)
-        .opacity(paint.isRecording ? 0.4 : 1)
     }
 
     /// 日本語 ⇄ English の切り替え

@@ -107,22 +107,6 @@ private struct CameraRay {
         return CGPoint(x: CGFloat(nx) * size.width, y: CGFloat(ny) * size.height)
     }
 
-    /// インカメラ用：SceneKit が実際に描いているカメラ（左右反転も含む）から作る
-    init?(pov: SCNNode, size: CGSize) {
-        guard size.width > 0, size.height > 0, let cam = pov.camera else { return nil }
-        let proj = simd_float4x4(cam.projectionTransform)
-        let camToWorld = pov.simdWorldTransform
-        let viewM = camToWorld.inverse
-        origin = V3(camToWorld.columns.3.x, camToWorld.columns.3.y, camToWorld.columns.3.z)
-        right = simd_normalize(V3(camToWorld.columns.0.x, camToWorld.columns.0.y, camToWorld.columns.0.z))
-        up = simd_normalize(V3(camToWorld.columns.1.x, camToWorld.columns.1.y, camToWorld.columns.1.z))
-        forward = -simd_normalize(V3(camToWorld.columns.2.x, camToWorld.columns.2.y, camToWorld.columns.2.z))
-        projection = proj
-        view = viewM
-        inverseVP = (proj * viewM).inverse
-        self.size = size
-    }
-
     func direction(at p: CGPoint) -> V3 {
         let nx = 2 * Float(p.x / size.width) - 1
         let ny = 1 - 2 * Float(p.y / size.height)
@@ -200,12 +184,6 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     @Published private var toastText: L10n?
     var toast: String? { toastText?.text }
     @Published private(set) var isRecording = false
-    /// インカメラ（自撮り側）で描いているか
-    @Published private(set) var frontCamera = false
-    /// 描画スレッドから読む用（frontCamera と同じ値）
-    private var frontCameraForRender = false
-    /// この端末でインカメラの AR が使えるか（TrueDepth カメラのある機種）
-    static var frontCameraSupported: Bool { ARFaceTrackingConfiguration.isSupported }
     @Published private(set) var recordingSeconds = 0
 
     private var recorder: VideoRecorder?
@@ -410,44 +388,14 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     // MARK: セッション
 
-    private func makeConfig() -> ARConfiguration {
-        if frontCamera {
-            // インカメラ：顔のトラッキング用の設定で前のカメラを使う（絵はスマホの前の空間に固定される）
-            let config = ARFaceTrackingConfiguration()
-            config.isLightEstimationEnabled = true
-            return config
-        }
+    private func makeConfig() -> ARWorldTrackingConfiguration {
         let config = ARWorldTrackingConfiguration()
         config.environmentTexturing = .automatic
         return config
     }
 
-    /// 外カメラ ⇄ インカメラを切り替える（描いた線は消える）
-    func switchCamera() {
-        guard !isRecording else { return }
-        guard frontCamera || Self.frontCameraSupported else {
-            showToast(L10n("この端末はインカメラのARに対応していません", "This device doesn't support AR with the front camera"))
-            return
-        }
-        editMode = false
-        enqueue(.clear)
-        frontCamera.toggle()
-        lock.lock(); frontCameraForRender = frontCamera; lock.unlock()
-        trackingText = nil
-        sceneView.session.run(makeConfig(), options: [.resetTracking, .removeExistingAnchors])
-        showToast(frontCamera ? L10n("インカメラに切り替えました", "Switched to the front camera")
-                              : L10n("外カメラに切り替えました", "Switched to the back camera"))
-    }
-
-    /// 描画スレッドで使うカメラの向き（インカメラは SceneKit のカメラから作る）
-    private func cameraRay(_ frame: ARFrame?, size: CGSize) -> CameraRay? {
-        lock.lock(); let front = frontCameraForRender; lock.unlock()
-        if front, let pov = sceneView.pointOfView { return CameraRay(pov: pov, size: size) }
-        return frame.flatMap { CameraRay(frame: $0, size: size) }
-    }
-
     func start() {
-        guard frontCamera || ARWorldTrackingConfiguration.isSupported else {
+        guard ARWorldTrackingConfiguration.isSupported else {
             trackingText = ("この端末はARに対応していません", "This device doesn't support AR")
             return
         }
@@ -557,13 +505,11 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         editMode = false
         enqueue(.clear)
         let config = makeConfig()
-        // インカメラでは部屋の形は使えないので、目の前に置く
-        let useMap = frontCamera ? nil : map
-        (config as? ARWorldTrackingConfiguration)?.initialWorldMap = useMap
+        config.initialWorldMap = map
         sceneView.session.run(config, options: [.resetTracking, .removeExistingAnchors])
-        enqueue(.beginRestore(art, relocalize: useMap != nil))
-        restoring = useMap != nil
-        if useMap == nil { showToast(L10n("部屋の情報がないので、作品を目の前に置きます", "No room data, so the artwork will be placed in front of you")) }
+        enqueue(.beginRestore(art, relocalize: map != nil))
+        restoring = map != nil
+        if map == nil { showToast(L10n("部屋の情報がないので、作品を目の前に置きます", "No room data, so the artwork will be placed in front of you")) }
     }
 
     /// 元の場所が見つからないとき：保存したときの見え方のまま、目の前に置く
@@ -722,7 +668,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         let size = viewportSize
         lock.unlock()
 
-        let ray = cameraRay(sceneView.session.currentFrame, size: size)
+        let ray = sceneView.session.currentFrame.flatMap { CameraRay(frame: $0, size: size) }
         var changed = false
 
         for c in cmds {
@@ -1531,15 +1477,13 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
               let frame = sceneView.session.currentFrame else { return false }
         let state = frame.camera.trackingState
         if case .limited(.relocalizing) = state { sawRelocalizing = true }
-        // インカメラは顔が映っていなくても置けるようにする
-        lock.lock(); let front = frontCameraForRender; lock.unlock()
-        if !front { guard case .normal = state else { return false } }
+        guard case .normal = state else { return false }
         if pr.relocalize && !sawRelocalizing { return false }
 
         lock.lock(); let size = viewportSize; lock.unlock()
         var tf: (V3) -> V3 = { $0 }
         var rot = simd_quatf(angle: 0, axis: V3(0, 1, 0))
-        if !pr.relocalize, let ray = cameraRay(frame, size: size), pr.art.camera.count >= 6 {
+        if !pr.relocalize, let ray = CameraRay(frame: frame, size: size), pr.art.camera.count >= 6 {
             // 保存したときのカメラから見た位置関係のまま、今のカメラの前に置く（上下の向きは保つ）
             let c = pr.art.camera
             let p0 = V3(c[0], c[1], c[2]), f0 = V3(c[3], c[4], c[5])
@@ -2329,12 +2273,6 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     // MARK: ARSessionObserver
 
     func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
-        // インカメラは顔のトラッキングの状態なので、空間のトラッキングの案内は出さない
-        lock.lock(); let front = frontCameraForRender; lock.unlock()
-        if front {
-            DispatchQueue.main.async { self.trackingText = nil }
-            return
-        }
         let message: (ja: String, en: String)?
         switch camera.trackingState {
         case .normal:
