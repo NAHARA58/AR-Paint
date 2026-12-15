@@ -162,32 +162,39 @@ def lace():
     img=Image.fromarray(np.clip(rgb*255+0.5,0,255).astype(np.uint8),'RGB').resize((W//S,H//S),Image.LANCZOS)
     return img
 def raimon():
+    # 雷文：2つの四角いうず巻きを逆向きにつないだS字を連続させる
     c=Canvas()
     m=c.mask(); d=ImageDraw.Draw(m)
-    # 細い上下の枠と、くっついて並ぶ四角いうず巻き（回のような形）
     t=6*S
     d.rectangle([0,16*S,W,16*S+t],fill=255); d.rectangle([0,H-16*S-t,W,H-16*S],fill=255)
-    g=11*S; n=13          # 線の太さ g、うず巻きは 13 マス角（線とすき間が同じ幅）
-    cell=g
-    side=n*cell
-    U=side+cell*1         # となりのうず巻きとのすき間は1マス
-    count=round(W/U); U=W/count
-    top=(H-side)/2
-    dirs=[(0,-1),(1,0),(0,1),(-1,0)]
-    seq=[n-1,n-1,n-1,n-3,n-3,n-5,n-5,n-7,n-7,n-9,n-9]
-    for k in range(count):
-        x0=k*U+(U-side)/2
-        cx,cy=0,n-1; pts=[(0,n-1)]; di=0
-        for ln in seq:
-            if ln<=0: break
-            dx,dy=dirs[di%4]; cx+=dx*ln; cy+=dy*ln; pts.append((cx,cy)); di+=1
-        P=[(x0+cell/2+px*cell, top+cell/2+py*cell) for px,py in pts]
-        yb=P[0][1]
+    n=11                       # うず巻き1つは n×n マス（線とすき間が同じ幅）
+    pairs=2
+    per=2*n+5                  # S字1組＋組の間のすき間（マス数）
+    g=W/(pairs*per)
+    side=n*g; top=(H-side)/2
+    # うず巻きA：右下から外周を左→上→右→下…と内側へ
+    pts=[(n-1,n-1)]; x,y=n-1,n-1
+    dirs=[(-1,0),(0,-1),(1,0),(0,1)]
+    seq=[n-1,n-1,n-1]; L=n-3
+    while L>0: seq+=[L,L]; L-=2
+    for i,ln in enumerate(seq):
+        dx,dy=dirs[i%4]; x+=dx*ln; y+=dy*ln; pts.append((x,y))
+    A=pts
+    B=[(n-1-px,n-1-py) for px,py in A]          # 180°回転＝逆向きのうず巻き
+    def seg(p,q,dx):
+        x0=min(p[0],q[0]);x1=max(p[0],q[0]);y0=min(p[1],q[1]);y1=max(p[1],q[1])
+        d.rectangle([x0+dx,y0,x1+dx+g-1,y1+g-1],fill=255)
+    for k in range(pairs):
+        ox=k*per*g+g          # 組の左端
+        bx=ox+(n+3)*g         # うず巻きBの左端
+        def cell(px,py,base): return (base+px*g, top+py*g)
+        PA=[cell(px,py,ox) for px,py in A]
+        PB=[cell(px,py,bx) for px,py in B]
+        # つなぎ：Aの右下から右へ→上へ→Bの左上へ（S字の背骨）
+        C=[cell(n-1,n-1,ox),cell(n+1,n-1,ox),cell(n+1,0,ox),cell(0,0,bx)]
         def draw(dx):
-            # 下の線で前のうず巻きとつなぐ
-            d.line([(x0+dx-(U-side)-cell/2,yb),(P[0][0]+dx,yb)],fill=255,width=g)
-            d.line([(p[0]+dx,p[1]) for p in P],fill=255,width=g)
-            for p in P: d.rectangle([p[0]+dx-g/2,p[1]-g/2,p[0]+dx+g/2,p[1]+g/2],fill=255)
+            for P in (PA,PB,C):
+                for p,q in zip(P,P[1:]): seg(p,q,dx)
         wrapdraw(draw)
     c.put(m,1)
     return c
@@ -309,28 +316,77 @@ def cow():
     c.put(smooth_mask(soft),2)
     return c
 def snake():
-    # パイソン柄：ひし形に並んだ小さなうろこ。太い黒い帯で大きなひし形を作り、中ほど明るい
-    c=Canvas()
+    # パイソン柄：ひし形に並んだ丸みのあるうろこ。うろこ1枚ずつ「地色／白／黒」を決めて
+    # レンズ形の模様（中は地色、白いふち、太い黒い帯）と、黒い網目に白が散る外側を作る
+    c=Canvas(); random.seed(11)
     yy,xx=np.mgrid[0:H,0:W].astype(np.float32)
-    s=W/24                          # うろこの大きさ（W/24でつなぎ目なし）（W が割り切れる）
-    u=(xx+yy)/s; v=(xx-yy)/s
-    iu=np.floor(u); iv=np.floor(v); fu=u-iu; fv=v-iv
+    def fbmxy(X,Y,scale_px,seed,oct=3):
+        tot=0; amp=1; sm=0
+        for o in range(oct):
+            per=int(round(W/scale_px))*(2**o); f=per/W
+            tot=tot+amp*pnoise(X*f,Y*f,per,seed+o); sm+=amp; amp*=0.5
+        return tot/sm
+    # ---- うろこの格子（横長のひし形） ----
+    N=56; a=W/N; b=a*0.70
+    U=xx/a+yy/b; V=xx/a-yy/b
+    iu=np.floor(U); iv=np.floor(V); fu=U-iu-0.5; fv=V-iv-0.5
     # うろこの中心
-    cxp=(iu+0.5+iv+0.5)*s/2; cyp=(iu+0.5-(iv+0.5))*s/2
-    P=256*S
-    Uc=cxp+cyp; Vc=cxp-cyp
-    du=np.abs(((Uc/P)%1.0)-0.5)*P; dv=np.abs(((Vc/P)%1.0)-0.5)*P
-    dist=P/2-np.maximum(du,dv)      # 大きなひし形の線までの距離
-    dist=np.minimum(P/2-du,P/2-dv)
-    band=13*S
-    tt=np.clip((dist-band)/(P*0.32-band),0,1)
-    black=(dist<band).astype(np.float32)
-    gap=((fu<0.13)|(fu>0.87)|(fv<0.13)|(fv>0.87)).astype(np.float32)
-    # 黒い帯 → 濃い色、帯の近く → やや濃い、中心 → 明るい
-    c.put(smooth_mask(black),2)
-    c.put(smooth_mask((1-black)*(1-tt)),1,0.9)
-    c.put(smooth_mask((1-black)*tt*tt),3,0.9)
-    c.put(smooth_mask(gap),2,0.55)
+    XC=a*(iu+iv+1)/2; YC=b*(iu-iv)/2
+    p=3.2
+    r=(np.abs(fu)**p+np.abs(fv)**p)**(1/p)
+    net=np.clip((r-0.40)/0.07,0,1)                    # うろこの間の細い線
+    bulge=np.clip((r-0.18)/0.3,0,1)**2               # ふちほど少し暗く
+    def h(seed):
+        A=(iu.astype(np.int64)%(2*N)); B=(iv.astype(np.int64)%(2*N))
+        z=(A*73856093 ^ B*19349663 ^ seed*83492791)&0xffffffff
+        z=(z^(z>>13))*1274126177&0xffffffff
+        return (((z^(z>>16))&0xffff)/65535.0).astype(np.float32)
+    rnd=h(1); rnd2=h(2)
+    # ---- 大きな模様：レンズ形を2段にずらして並べる ----
+    def lensE(X,Y):
+        wx=(fbmxy(X,Y,140*S,31,2)-0.5)*40*S; wy=(fbmxy(X,Y,140*S,37,2)-0.5)*30*S
+        X=X+wx; Y=Y+wy
+        nx,ny=4,2
+        E=np.full(X.shape,1e9,np.float32); E2=E.copy()
+        rx=0.56*W/nx; ry=0.42*H/ny
+        rs=random.Random(5)
+        for j in range(ny):
+            for i in range(nx):
+                px=(i+0.5*(j%2)+rs.uniform(-0.06,0.06))*W/nx
+                py=(j+0.5+rs.uniform(-0.05,0.05))*H/ny
+                k=rs.uniform(0.9,1.08)
+                for ox in (-W,0,W):
+                    for oy in (-H,0,H):
+                        dx=(X-px-ox)/(rx*k); dy=(Y-py-oy)/(ry*k)
+                        dy=dy*(1+1.1*np.abs(dx)**1.6)
+                        dd=np.sqrt(dx*dx+dy*dy)
+                        E2=np.minimum(E2,np.maximum(E,dd)); E=np.minimum(E,dd)
+        # 2つのレンズが近いところは境目を作る（境目ほど E を大きく）
+        return np.maximum(E, 1.3-(E2-E)*2.6)
+    # うろこの中心と画素の両方で求めて混ぜる（境目がうろこ単位でギザギザ、たまに1枚の中で分かれる）
+    Ec=lensE(XC,YC); Ep=lensE(xx,yy)
+    E=0.75*Ec+0.25*Ep
+    nb=fbmxy(XC,YC,26*S,61,2)                         # 外側の黒白の入り方
+    nr=fbmxy(XC,YC,40*S,71,2)                         # 帯の太さのゆらぎ
+    E=E+(rnd-0.5)*0.08
+    gray =(E<0.78)
+    white_rim=(E>=0.78)&(E<0.98)
+    ring=0.26+0.26*nr
+    black_ring=(E>=0.98)&(E<0.98+ring)
+    outside=E>=0.98+ring
+    out_black=outside&((nb+(rnd2-0.5)*0.3)>0.57)
+    out_white=outside&(~out_black)
+    # 地色の中にも白、白いふちにも黒、黒い帯にも白をぽつぽつ
+    white = (white_rim&(rnd2>0.12)) | out_white | (gray&(rnd2>0.93)&(E>0.55)) | (black_ring&(rnd2>0.95))
+    black = (black_ring&~(rnd2>0.95)) | out_black | (white_rim&(rnd2<=0.12))
+    gray2 = gray&~white
+    f=lambda m:m.astype(np.float32)
+    shade=(rnd-0.5)*0.25
+    c.put(smooth_mask(f(gray2)*np.clip(0.12+shade+0.2*np.clip((E-0.5)/0.3,0,1),0,1)),1)  # 地色に少しむら
+    c.put(smooth_mask(f(white)),3)
+    c.put(smooth_mask(f(black)),2)
+    c.put(smooth_mask(bulge*(1-f(black))),2,0.22)
+    c.put(smooth_mask(net),2,0.85)
     return c
 
 pats={'check':check,'stripe':stripe,'paisley':paisley,'camo':camo,'lace':lace,'raimon':raimon,'bubble':bubble,
