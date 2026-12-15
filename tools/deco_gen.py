@@ -162,40 +162,47 @@ def lace():
     img=Image.fromarray(np.clip(rgb*255+0.5,0,255).astype(np.uint8),'RGB').resize((W//S,H//S),Image.LANCZOS)
     return img
 def raimon():
-    c=Canvas()  # base=white, tone1 = pattern color
+    c=Canvas()
     m=c.mask(); d=ImageDraw.Draw(m)
-    t=10*S
-    d.rectangle([0,14*S,W,14*S+t],fill=255); d.rectangle([0,H-14*S-t,W,H-14*S],fill=255)
-    g=16*S; top=(128-48)*S
-    # square spiral in 8x8 grid (unit 128px wide)
-    spiral=[(4,4),(5,4),(5,5),(3,5),(3,3),(6,3),(6,6),(2,6),(2,2),(7,2)]
-    lw=int(g*0.55)
-    for u in range(0,W,128*S):
-        pts=[(u+x*g, top+(y-1.6)*g) for x,y in spiral]
-        # connect to bottom line and next unit
-        pts=[(u+0*g, top+(6-1.6)*g+0)] + []  # placeholder
-        P=[(u+x*g-0.5*g, top+(y-2)*g) for x,y in spiral]
-        P=P+[(u+7*g-0.5*g, top+(8-2)*g),(u+8*g+1.5*g, top+(8-2)*g)]
-        P=[(u+1.5*g, top+(8-2)*g),(u+1.5*g, top+(6-2)*g)] if False else P
-        d.line(P,fill=255,width=lw,joint='curve')
-        for p in P: d.rectangle([p[0]-lw//2,p[1]-lw//2,p[0]+lw//2,p[1]+lw//2],fill=255)
+    t=8*S
+    d.rectangle([0,10*S,W,10*S+t],fill=255); d.rectangle([0,H-10*S-t,W,H-10*S],fill=255)
+    g=12*S; n=9
+    side=n*g
+    U=128*S
+    top=(H-side)/2
+    dirs=[(0,-1),(1,0),(0,1),(-1,0)]
+    seq=[n,n,n,n-2,n-2,n-4,n-4,n-6,n-6]
+    for u in range(0,W,U):
+        x0=u+(U-side)/2
+        cx,cy=0,n; pts=[(0,n)]; di=0
+        for ln in seq:
+            if ln<=0: break
+            dx,dy=dirs[di%4]; cx+=dx*ln; cy+=dy*ln; pts.append((cx,cy)); di+=1
+        P=[(x0+g/2+px*(side-g)/n, top+g/2+py*(side-g)/n) for px,py in pts]
+        yb=P[0][1]
+        def draw(dx):
+            d.line([(x0+dx-(U-side)-g/2,yb),(P[0][0]+dx,yb)],fill=255,width=g)
+            d.line([(p[0]+dx,p[1]) for p in P],fill=255,width=g)
+            for p in P: d.rectangle([p[0]+dx-g/2,p[1]-g/2,p[0]+dx+g/2,p[1]+g/2],fill=255)
+        wrapdraw(draw)
     c.put(m,1)
     return c
+
 def bubble():
     c=Canvas(); random.seed(7)
-    circles=[]
-    for i in range(55):
-        circles.append((random.random()*W, random.random()*H, random.choice([6,9,12,16,22,30])*S))
-    m=c.mask(); d=ImageDraw.Draw(m); m2=c.mask(); d2=ImageDraw.Draw(m2); m3=c.mask(); d3=ImageDraw.Draw(m3)
-    for x,y,r in circles:
-        def f(dx):
-            d.ellipse([x+dx-r,y-r,x+dx+r,y+r],fill=110)
-            d2.ellipse([x+dx-r,y-r,x+dx+r,y+r],outline=255,width=max(2,r//7))
-            hr=r*0.28; hx=x+dx-r*0.38; hy=y-r*0.38
-            d3.ellipse([hx-hr,hy-hr,hx+hr,hy+hr],fill=255)
-        wrapdraw(f)
-    c.put(m,3); c.put(m2,3,0.85); c.put(m3,3)
+    placed=[]; tries=0
+    while len(placed)<60 and tries<6000:
+        tries+=1
+        r=random.choice([7,9,12,15,20,26,34])*S
+        x=random.random()*W; y=r+random.random()*(H-2*r)
+        ok=all(math.hypot(x-px-dx,y-py)>=r+pr+6*S for (px,py,pr) in placed for dx in (-W,0,W))
+        if ok: placed.append((x,y,r))
+    m=c.mask(); d=ImageDraw.Draw(m)
+    for x,y,r in placed:
+        wrapdraw(lambda dx: d.ellipse([x+dx-r,y-r,x+dx+r,y+r],fill=255))
+    c.put(m,3)
     return c
+
 def zebra():
     c=Canvas()  # base white, tone2 deep
     yy,xx=np.mgrid[0:H,0:W].astype(np.float32)
@@ -209,49 +216,60 @@ def zebra():
 def tiger():
     c=Canvas(); random.seed(11)
     m=c.mask(); d=ImageDraw.Draw(m)
-    n=14
+    n=8
+    def stroke(x0,y0,y1,wmax,bend,ph):
+        L=[];R=[]
+        for j in range(31):
+            t=j/30; y=y0+(y1-y0)*t
+            x=x0+bend*math.sin(t*math.pi*1.2+ph)+6*S*math.sin(t*9+ph)
+            w=wmax*math.sin(math.pi*t)**0.7
+            L.append((x-w,y)); R.append((x+w,y))
+        return L+R[::-1]
     for i in range(n):
-        x0=(i+random.random()*0.4)*W/n
-        for side in (0,1):
-            L=(0.3+random.random()*0.4)*H
-            wdt=(8+random.random()*8)*S
-            bend=(random.random()-0.5)*50*S
-            pts_l=[];pts_r=[]
-            for j in range(21):
-                t=j/20
-                y=t*L if side==0 else H-t*L
-                x=x0+bend*t*t+ 10*S*math.sin(t*3+i)
-                w=wdt*(1-t)**0.8
-                pts_l.append((x-w,y)); pts_r.append((x+w,y))
-            P=pts_l+pts_r[::-1]
+        x0=(i+0.5)*W/n+(random.random()-0.5)*20*S
+        wmax=(9+random.random()*8)*S; bend=(random.random()-0.5)*40*S; ph=random.random()*6
+        y0=-20*S+random.random()*40*S; y1=H+20*S-random.random()*60*S
+        polys=[stroke(x0,y0,y1,wmax,bend,ph)]
+        fy=y0+(y1-y0)*(0.3+random.random()*0.4)
+        polys.append(stroke(x0+14*S,fy,fy+(70+random.random()*60)*S,wmax*0.6,bend*0.5,ph+1))
+        if random.random()<0.3:
+            fy=y0+(y1-y0)*random.random()*0.3
+            polys.append(stroke(x0-16*S,fy,fy+(50+random.random()*50)*S,wmax*0.5,bend*0.4,ph+2))
+        for P in polys:
             wrapdraw(lambda dx: d.polygon([(px+dx,py) for px,py in P],fill=255))
     c.put(m,2)
     return c
+
 def leopard():
     c=Canvas(); random.seed(5)
-    pts=[]
-    for gx in range(8):
-        for gy in range(3):
-            pts.append(((gx+0.5+(random.random()-0.5)*0.6)*W/8,(gy+0.5+(random.random()-0.5)*0.5)*H/3))
+    pts=[]; nx,ny=6,2
+    for gx in range(nx):
+        for gy in range(ny):
+            pts.append(((gx+0.5+(gy%2)*0.5+(random.random()-0.5)*0.35)*W/nx,(gy+0.5+(random.random()-0.5)*0.3)*H/ny))
     m1=c.mask(); d1=ImageDraw.Draw(m1); m2=c.mask(); d2=ImageDraw.Draw(m2)
     for x,y in pts:
-        r=(18+random.random()*8)*S
+        rx=(30+random.random()*10)*S; ry=rx*(0.7+random.random()*0.2)
+        segs=random.randint(3,4); start=random.random()*6.28
+        arcs=[]
+        for j in range(segs):
+            a0=start+j*2*math.pi/segs+0.25; a1=a0+2*math.pi/segs-0.5-random.random()*0.3
+            arcs.append((a0,a1,(9+random.random()*5)*S))
         def f(dx):
-            d1.ellipse([x+dx-r*0.75,y-r*0.65,x+dx+r*0.75,y+r*0.65],fill=255)
-            k=random.randint(4,6); off=random.random()*6
-            for j in range(k):
-                a=off+j/k*2*math.pi+ (random.random()-0.5)*0.4
-                bx=x+dx+math.cos(a)*r; by=y+math.sin(a)*r*0.85
-                br=(6+random.random()*5)*S
-                d2.ellipse([bx-br*1.3,by-br,bx+br*1.3,by+br],fill=255)
-        st=random.getstate()
-        for dx in (-W,0,W):
-            random.setstate(st); f(dx)
-    for i in range(30):
-        x=random.random()*W; y=random.random()*H; r=random.choice([4,5,7])*S
-        wrapdraw(lambda dx: d2.ellipse([x+dx-r,y-r,x+dx+r,y+r],fill=255))
+            d1.ellipse([x+dx-rx*0.85,y-ry*0.85,x+dx+rx*0.85,y+ry*0.85],fill=255)
+            for a0,a1,wd in arcs:
+                P=[];Q=[]
+                for k in range(13):
+                    a=a0+(a1-a0)*k/12; ww=wd*(0.5+0.5*math.sin(math.pi*k/12))
+                    P.append((x+dx+math.cos(a)*(rx+ww/2), y+math.sin(a)*(ry+ww/2)))
+                    Q.append((x+dx+math.cos(a)*(rx-ww/2), y+math.sin(a)*(ry-ww/2)))
+                d2.polygon(P+Q[::-1],fill=255)
+        for dx in (-W,0,W): f(dx)
+    for i in range(40):
+        x=random.random()*W; y=random.random()*H; r=random.choice([3,4,5])*S
+        wrapdraw(lambda dx: d2.ellipse([x+dx-r*1.2,y-r,x+dx+r*1.2,y+r],fill=255))
     c.put(m1,1); c.put(m2,2)
     return c
+
 def giraffe():
     c=Canvas(); random.seed(9)
     seeds=[]
@@ -277,26 +295,30 @@ def cow():
     c.put(smooth_mask(soft),2)
     return c
 def snake():
-    c=Canvas()
-    sw,sh=40*S,26*S
-    for row in range(-1,int(H/sh)+2):
-        y=row*sh
-        off=(row%2)*sw/2
-        m=c.mask(); d=ImageDraw.Draw(m); mo=c.mask(); do=ImageDraw.Draw(mo)
-        for col in range(-1,int(W/sw)+2):
-            x=col*sw+off
-            box=[x-sw*0.55,y-sh*0.9,x+sw*0.55,y+sh*0.9]
-            do.ellipse(box,fill=255)
-            d.ellipse([box[0]+3*S,box[1]+3*S,box[2]-3*S,box[3]-3*S],fill=255)
-        c.put(mo,2)          # outline deep
-        # gradient inner: dark at bottom to light top
-        g=np.zeros((H,W),np.float32)
-        yy=np.arange(H,dtype=np.float32)[:,None]
-        rel=((yy-(y-sh*0.9))/(sh*1.8)).clip(0,1)
-        inner=np.asarray(m,np.float32)/255
-        c.put(smooth_mask(inner),0)
-        c.put(smooth_mask(inner*rel*0.9),1)
-        c.put(smooth_mask(inner*np.clip(0.5-rel,0,1)*1.2),3)
+    c=Canvas(); random.seed(13)
+    yy,xx=np.mgrid[0:H,0:W].astype(np.float32)
+    seeds=[]; nx,ny=12,4
+    for gx in range(nx):
+        for gy in range(ny):
+            seeds.append(((gx+0.5+(random.random()-0.5)*0.6)*W/nx,(gy+0.5+(random.random()-0.5)*0.5)*H/ny))
+    d1=np.full((H,W),1e9,np.float32); d2=np.full((H,W),1e9,np.float32); idx=np.zeros((H,W),np.int32)
+    for k,(sx,sy) in enumerate(seeds):
+        for dx in (-W,0,W):
+            dd=np.sqrt((xx-sx-dx)**2+((yy-sy)*1.3)**2)
+            closer=dd<d1
+            d2=np.where(closer,d1,np.minimum(d2,dd)); idx=np.where(closer,k,idx); d1=np.minimum(d1,dd)
+    edge=d2-d1
+    chosen=[k for k in range(len(seeds)) if random.random()<0.55]
+    patch=np.isin(idx,chosen).astype(np.float32)
+    inner=np.clip((edge-9*S)/(3*S),0,1)
+    rim=patch*np.clip((edge-3*S)/(2*S),0,1)*(1-inner)
+    c.put(smooth_mask(patch*inner),1)
+    c.put(smooth_mask(rim),2)
+    sc=14*S
+    u=xx/sc+yy/sc; v=xx/sc-yy/sc
+    fu=np.abs(u-np.round(u)); fv=np.abs(v-np.round(v))
+    lines=np.clip(1-np.minimum(fu,fv)*sc/(1.6*S),0,1)
+    c.put(smooth_mask(lines),2,0.5)
     return c
 
 pats={'check':check,'stripe':stripe,'paisley':paisley,'camo':camo,'lace':lace,'raimon':raimon,'bubble':bubble,
