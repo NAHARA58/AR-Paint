@@ -12,6 +12,7 @@ struct ContentView: View {
     @State private var confirmClear = false
     @State private var panelOpen = true
     @State private var showBrushes = false
+    @State private var showDecoRibbons = false
     @State private var confirmOpen = false
     /// 調整モードの説明文を表示する（ふだんは隠す）
     @State private var showEditHelp = false
@@ -143,6 +144,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showBrushes) {
             BrushPicker(selected: $paint.brush, color: paint.color, multi: multiColors)
+        }
+        .sheet(isPresented: $showDecoRibbons) {
+            BrushPicker(selected: $paint.brush, color: paint.color, multi: multiColors, deco: true)
         }
         .sheet(isPresented: $showGradientEditor, onDismiss: {
             // 調整モードで線の色を変えているときは、設定したグラデーションをそのまま反映
@@ -440,33 +444,50 @@ struct ContentView: View {
         }
     }
 
-    private var penControls: some View {
-        VStack(spacing: 14) {
-            Button {
-                showBrushes = true
-            } label: {
-                HStack {
-                    Text(paint.brush.name)
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
+    /// ブラシ・デコレーションリボンの行（選んでいる方を枠で示す）
+    private func brushRow(title: String, brush: Brush?, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer()
+                if let b = brush {
                     Group {
                         if let mc = multiColors {
                             LinearGradient(colors: mc, startPoint: .leading, endPoint: .trailing)
-                                .mask(BrushPreview(brush: paint.brush, color: .white))
+                                .mask(BrushPreview(brush: b, color: .white))
                         } else {
-                            BrushPreview(brush: paint.brush, color: paint.color)
+                            BrushPreview(brush: b, color: paint.color)
                         }
                     }
                     .frame(width: 110, height: 28)
-                    Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
             }
-            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(minHeight: 44)
+            .background(Color.white.opacity(active ? 0.16 : 0.08), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.white.opacity(active ? 0.55 : 0), lineWidth: 1.5))
+            .opacity(active ? 1 : 0.7)
+        }
+        .foregroundStyle(.white)
+    }
+
+    private var penControls: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 8) {
+                brushRow(title: paint.brush.isDeco ? tr("ブラシ", "Brush") : paint.brush.name,
+                         brush: paint.brush.isDeco ? nil : paint.brush,
+                         active: !paint.brush.isDeco) { showBrushes = true }
+                brushRow(title: paint.brush.isDeco ? tr("リボン：", "Ribbon: ") + paint.brush.name : tr("デコレーションリボン", "Decoration ribbon"),
+                         brush: paint.brush.isDeco ? paint.brush : nil,
+                         active: paint.brush.isDeco) { showDecoRibbons = true }
+            }
 
             colorRow
 
@@ -742,12 +763,14 @@ struct BrushPicker: View {
     let color: Color
     /// レインボー・グラデーション選択中は見本もその色にする
     var multi: [Color]? = nil
+    /// true：デコレーションリボンの柄の一覧
+    var deco = false
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Lang.key) private var lang = "ja"
 
     var body: some View {
         NavigationStack {
-            List(Brush.allCases) { b in
+            List(deco ? Brush.decoRibbons : Brush.standard) { b in
                 Button {
                     selected = b
                     dismiss()
@@ -772,7 +795,7 @@ struct BrushPicker: View {
                 .listRowInsets(EdgeInsets(top: 7, leading: 20, bottom: 7, trailing: 20))
             }
             .environment(\.defaultMinListRowHeight, 44)
-            .navigationTitle(tr("ブラシ", "Brushes"))
+            .navigationTitle(deco ? tr("デコレーションリボン", "Decoration ribbons") : tr("ブラシ", "Brushes"))
             .navigationBarTitleDisplayMode(.inline)
         }
         .presentationDetents([.large])

@@ -17,8 +17,36 @@ enum Brush: String, CaseIterable, Identifiable {
     case voxelSimple
     case voxel
     case voxelMetal
+    // デコレーションリボン（柄つきのリボン）
+    case decoCheck
+    case decoStripe
+    case decoPaisley
+    case decoCamo
+    case decoLace
+    case decoRaimon
+    case decoBubble
+    case decoZebra
+    case decoTiger
+    case decoLeopard
+    case decoGiraffe
+    case decoCow
+    case decoSnake
 
     var id: String { rawValue }
+
+    /// ふつうのブラシ（ブラシの一覧に出すもの）
+    static var standard: [Brush] { allCases.filter { !$0.isDeco } }
+    /// デコレーションリボン
+    static var decoRibbons: [Brush] { allCases.filter { $0.isDeco } }
+
+    var isDeco: Bool { decoPattern != nil }
+
+    /// デコレーションリボンの柄
+    var decoPattern: DecoPattern? {
+        guard rawValue.hasPrefix("deco") else { return nil }
+        let key = rawValue.dropFirst(4)
+        return DecoPattern(rawValue: key.prefix(1).lowercased() + key.dropFirst())
+    }
 
     var isVoxel: Bool { self == .voxelSimple || self == .voxel || self == .voxelMetal }
 
@@ -40,6 +68,8 @@ enum Brush: String, CaseIterable, Identifiable {
         case .voxelSimple: return tr("ブロック（シンプル）", "Blocks (simple)")
         case .voxel: return tr("ブロック（ランダム）", "Blocks (random)")
         case .voxelMetal: return tr("ブロック（メタリック）", "Blocks (metallic)")
+        case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+            return decoPattern?.name ?? ""
         }
     }
 }
@@ -146,6 +176,12 @@ struct BrushPreview: View {
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 7, lineCap: .round, dash: [0.1, 9]))
                 ctx.stroke(path.offsetBy(dx: -1.2, dy: -1.4), with: .color(Color.white.opacity(0.85)),
                            style: StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: [0.1, 9]))
+            case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+                // 柄の帯（模様を並べて貼る）
+                if let pat = brush.decoPattern {
+                    let band = path.strokedPath(StrokeStyle(lineWidth: 11, lineCap: .butt, lineJoin: .round))
+                    ctx.fill(band, with: .tiledImage(Image(uiImage: pat.image(UIColor(color))), scale: 0.045))
+                }
             case .voxelSimple, .voxel, .voxelMetal:
                 // 曲線をマス目にそろえて四角を並べる
                 let cell: CGFloat = 6

@@ -458,7 +458,34 @@ enum BrushMaterials {
             return [block(c),
                     block(c.blended(with: .black, amount: 0.12)),
                     block(c.blended(with: .white, amount: 0.12))]
+        case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+            return [deco(brush.decoPattern ?? .check, c)]
         }
+    }
+
+    /// デコレーションリボン：柄の画像を貼った帯。正面から見たとき柄の色がそのまま見えるよう陰影は控えめ
+    private static func deco(_ p: DecoPattern, _ c: UIColor) -> SCNMaterial {
+        let m = SCNMaterial()
+        m.lightingModel = .constant
+        m.diffuse.contents = p.image(c)
+        m.diffuse.wrapS = .repeat
+        m.diffuse.wrapT = .clamp
+        m.diffuse.mipFilter = .linear
+        m.isDoubleSided = true
+        if p.isTranslucent {
+            m.blendMode = .alpha
+            m.transparencyMode = .aOne
+            m.writesToDepthBuffer = false
+        }
+        m.shaderModifiers = [.fragment: """
+        float3 sn = normalize(_surface.normal);
+        float3 sv = normalize(_surface.view);
+        if (dot(sn, sv) < 0.0) { sn = -sn; }
+        float facing = clamp(dot(sn, sv), 0.0, 1.0);
+        float hl = pow(max(dot(reflect(-sv, sn), normalize(float3(0.3, 0.8, 0.5))), 0.0), 40.0);
+        _output.color.rgb = _surface.diffuse.rgb * (0.82 + 0.18 * facing) + float3(hl * 0.25) * _surface.diffuse.a;
+        """]
+        return m
     }
 
     /// クレヨン：平らで陰影なし。ざらざらの模様（白い抜けと荒いふち）でところどころ透ける
@@ -1491,6 +1518,23 @@ final class Stroke {
             var m = mesh()
             m.addRibbon(pts, f, range, cross: { f.n[$0] }, halfWidth: { r * 2.2 * taper($0, 0.15, 8) })
             emit(m, 0)
+
+        case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+            // デコレーションリボン：ひらひらねじれる帯に、線の長さに沿って柄を貼る（伸ばしても柄は引き伸ばされない）
+            var arc = [Float](repeating: 0, count: n)
+            for i in 1..<max(1, n) { arc[i] = arc[i - 1] + simd_distance(pts[i - 1], pts[i]) }
+            let hw = r * 2.6
+            let tileLen = hw * 2 * 2      // 柄の画像は横:縦 = 2:1
+            var m = mesh()
+            m.addRibbon(pts, f, range, cross: { f.n[$0] }, halfWidth: { hw * taper($0, 0.55, 6) })
+            if range.count >= 2 {
+                for i in range {
+                    let u = arc[i] / tileLen
+                    m.uv.append(SIMD2<Float>(u, 0))
+                    m.uv.append(SIMD2<Float>(u, 1))
+                }
+            }
+            emit(m, 0, brush.decoPattern?.isTranslucent == true ? 4 : 0)
 
         case .voxelSimple, .voxel, .voxelMetal:
             break
