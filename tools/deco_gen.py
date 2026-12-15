@@ -164,24 +164,28 @@ def lace():
 def raimon():
     c=Canvas()
     m=c.mask(); d=ImageDraw.Draw(m)
-    t=8*S
-    d.rectangle([0,10*S,W,10*S+t],fill=255); d.rectangle([0,H-10*S-t,W,H-10*S],fill=255)
-    g=12*S; n=9
-    side=n*g
-    U=128*S
+    # 細い上下の枠と、くっついて並ぶ四角いうず巻き（回のような形）
+    t=6*S
+    d.rectangle([0,16*S,W,16*S+t],fill=255); d.rectangle([0,H-16*S-t,W,H-16*S],fill=255)
+    g=11*S; n=13          # 線の太さ g、うず巻きは 13 マス角（線とすき間が同じ幅）
+    cell=g
+    side=n*cell
+    U=side+cell*1         # となりのうず巻きとのすき間は1マス
+    count=round(W/U); U=W/count
     top=(H-side)/2
     dirs=[(0,-1),(1,0),(0,1),(-1,0)]
-    seq=[n,n,n,n-2,n-2,n-4,n-4,n-6,n-6]
-    for u in range(0,W,U):
-        x0=u+(U-side)/2
-        cx,cy=0,n; pts=[(0,n)]; di=0
+    seq=[n-1,n-1,n-1,n-3,n-3,n-5,n-5,n-7,n-7,n-9,n-9]
+    for k in range(count):
+        x0=k*U+(U-side)/2
+        cx,cy=0,n-1; pts=[(0,n-1)]; di=0
         for ln in seq:
             if ln<=0: break
             dx,dy=dirs[di%4]; cx+=dx*ln; cy+=dy*ln; pts.append((cx,cy)); di+=1
-        P=[(x0+g/2+px*(side-g)/n, top+g/2+py*(side-g)/n) for px,py in pts]
+        P=[(x0+cell/2+px*cell, top+cell/2+py*cell) for px,py in pts]
         yb=P[0][1]
         def draw(dx):
-            d.line([(x0+dx-(U-side)-g/2,yb),(P[0][0]+dx,yb)],fill=255,width=g)
+            # 下の線で前のうず巻きとつなぐ
+            d.line([(x0+dx-(U-side)-cell/2,yb),(P[0][0]+dx,yb)],fill=255,width=g)
             d.line([(p[0]+dx,p[1]) for p in P],fill=255,width=g)
             for p in P: d.rectangle([p[0]+dx-g/2,p[1]-g/2,p[0]+dx+g/2,p[1]+g/2],fill=255)
         wrapdraw(draw)
@@ -189,14 +193,19 @@ def raimon():
     return c
 
 def bubble():
-    c=Canvas(); random.seed(7)
+    # バブル・ドット：大小の白い水玉を、ほどよく詰めて不規則に
+    c=Canvas(); random.seed(21)
     placed=[]; tries=0
-    while len(placed)<60 and tries<6000:
-        tries+=1
-        r=random.choice([7,9,12,15,20,26,34])*S
-        x=random.random()*W; y=r+random.random()*(H-2*r)
-        ok=all(math.hypot(x-px-dx,y-py)>=r+pr+6*S for (px,py,pr) in placed for dx in (-W,0,W))
-        if ok: placed.append((x,y,r))
+    sizes=[44,38,32,27,22,18,14,11,8]
+    for r0 in sizes:
+        want={44:3,38:4,32:6,27:8,22:10,18:12,14:14,11:16,8:18}[r0]
+        got=0; tries=0
+        while got<want and tries<4000:
+            tries+=1
+            r=r0*S*(0.9+random.random()*0.2)
+            x=random.random()*W; y=random.uniform(-r*0.3,H+r*0.3)
+            if all(math.hypot(x-px-dx,y-py)>=r+pr+5*S for (px,py,pr) in placed for dx in (-W,0,W)):
+                placed.append((x,y,r)); got+=1
     m=c.mask(); d=ImageDraw.Draw(m)
     for x,y,r in placed:
         wrapdraw(lambda dx: d.ellipse([x+dx-r,y-r,x+dx+r,y+r],fill=255))
@@ -214,59 +223,64 @@ def zebra():
     c.put(smooth_mask(soft),2)
     return c
 def tiger():
-    c=Canvas(); random.seed(11)
+    # トラ柄：黄色〜オレンジの地に、斜めに流れる細長い黒い縞（両端が細く、ところどころ二股）
+    c=Canvas(); random.seed(17)
+    n=fbm(90*S,71,2)
+    c.put(smooth_mask(np.clip((n-0.42)/0.35,0,1)),3,0.9)      # 地の明るいところ
     m=c.mask(); d=ImageDraw.Draw(m)
-    n=8
-    def stroke(x0,y0,y1,wmax,bend,ph):
-        L=[];R=[]
-        for j in range(31):
-            t=j/30; y=y0+(y1-y0)*t
-            x=x0+bend*math.sin(t*math.pi*1.2+ph)+6*S*math.sin(t*9+ph)
-            w=wmax*math.sin(math.pi*t)**0.7
-            L.append((x-w,y)); R.append((x+w,y))
-        return L+R[::-1]
-    for i in range(n):
-        x0=(i+0.5)*W/n+(random.random()-0.5)*20*S
-        wmax=(9+random.random()*8)*S; bend=(random.random()-0.5)*40*S; ph=random.random()*6
-        y0=-20*S+random.random()*40*S; y1=H+20*S-random.random()*60*S
-        polys=[stroke(x0,y0,y1,wmax,bend,ph)]
-        fy=y0+(y1-y0)*(0.3+random.random()*0.4)
-        polys.append(stroke(x0+14*S,fy,fy+(70+random.random()*60)*S,wmax*0.6,bend*0.5,ph+1))
-        if random.random()<0.3:
-            fy=y0+(y1-y0)*random.random()*0.3
-            polys.append(stroke(x0-16*S,fy,fy+(50+random.random()*50)*S,wmax*0.5,bend*0.4,ph+2))
-        for P in polys:
-            wrapdraw(lambda dx: d.polygon([(px+dx,py) for px,py in P],fill=255))
+    ang=math.radians(-28)
+    ca,sa=math.cos(ang),math.sin(ang)
+    def stripe(x0,y0,L,wmax,bend):
+        Lp=[];Rp=[]
+        for j in range(41):
+            t=j/40; s=(t-0.5)*L
+            off=bend*math.sin(t*math.pi)            # ゆるく曲げる
+            w=wmax*(math.sin(math.pi*t)**0.9)*(0.75+0.25*math.sin(t*7+x0))
+            px=x0+ca*s-sa*off; py=y0+sa*s+ca*off
+            nx,ny=-sa,ca
+            Lp.append((px+nx*w,py+ny*w)); Rp.append((px-nx*w,py-ny*w))
+        return Lp+Rp[::-1]
+    rows=7
+    for i in range(30):
+        x0=random.random()*W; y0=random.uniform(-0.15,1.15)*H
+        L=(140+random.random()*150)*S; wmax=(4+random.random()*5)*S; bend=(random.random()-0.5)*30*S
+        P=stripe(x0,y0,L,wmax,bend)
+        wrapdraw(lambda dx: d.polygon([(px+dx,py) for px,py in P],fill=255))
+        if random.random()<0.4:
+            Q=stripe(x0+ca*L*0.25,y0+sa*L*0.25+12*S,L*0.45,wmax*0.6,bend*0.5)
+            wrapdraw(lambda dx: d.polygon([(px+dx,py) for px,py in Q],fill=255))
     c.put(m,2)
     return c
 
 def leopard():
+    # ヒョウ柄：びっしり並んだロゼット（黒い「C」が2〜4個の切れた輪、中は少し濃い茶色）
     c=Canvas(); random.seed(5)
-    pts=[]; nx,ny=6,2
+    pts=[]; nx,ny=11,5
     for gx in range(nx):
         for gy in range(ny):
-            pts.append(((gx+0.5+(gy%2)*0.5+(random.random()-0.5)*0.35)*W/nx,(gy+0.5+(random.random()-0.5)*0.3)*H/ny))
+            pts.append(((gx+0.5+(gy%2)*0.5+(random.random()-0.5)*0.35)*W/nx,(gy+0.5+(random.random()-0.5)*0.35)*H/ny))
     m1=c.mask(); d1=ImageDraw.Draw(m1); m2=c.mask(); d2=ImageDraw.Draw(m2)
     for x,y in pts:
-        rx=(30+random.random()*10)*S; ry=rx*(0.7+random.random()*0.2)
-        segs=random.randint(3,4); start=random.random()*6.28
+        rx=(16+random.random()*5)*S; ry=rx*(0.75+random.random()*0.25)
+        segs=random.choice([2,3,3,4]); start=random.random()*6.28
         arcs=[]
         for j in range(segs):
-            a0=start+j*2*math.pi/segs+0.25; a1=a0+2*math.pi/segs-0.5-random.random()*0.3
-            arcs.append((a0,a1,(9+random.random()*5)*S))
+            span=2*math.pi/segs
+            a0=start+j*span+0.22+random.random()*0.15; a1=a0+span-0.45-random.random()*0.25
+            arcs.append((a0,a1,(6+random.random()*3)*S))
         def f(dx):
-            d1.ellipse([x+dx-rx*0.85,y-ry*0.85,x+dx+rx*0.85,y+ry*0.85],fill=255)
+            d1.ellipse([x+dx-rx*0.8,y-ry*0.8,x+dx+rx*0.8,y+ry*0.8],fill=255)
             for a0,a1,wd in arcs:
                 P=[];Q=[]
                 for k in range(13):
-                    a=a0+(a1-a0)*k/12; ww=wd*(0.5+0.5*math.sin(math.pi*k/12))
+                    a=a0+(a1-a0)*k/12; ww=wd*(0.35+0.65*math.sin(math.pi*k/12)**0.6)
                     P.append((x+dx+math.cos(a)*(rx+ww/2), y+math.sin(a)*(ry+ww/2)))
                     Q.append((x+dx+math.cos(a)*(rx-ww/2), y+math.sin(a)*(ry-ww/2)))
                 d2.polygon(P+Q[::-1],fill=255)
         for dx in (-W,0,W): f(dx)
-    for i in range(40):
-        x=random.random()*W; y=random.random()*H; r=random.choice([3,4,5])*S
-        wrapdraw(lambda dx: d2.ellipse([x+dx-r*1.2,y-r,x+dx+r*1.2,y+r],fill=255))
+    for i in range(45):
+        x=random.random()*W; y=random.random()*H; r=random.choice([3,4,5,6])*S
+        wrapdraw(lambda dx: d2.ellipse([x+dx-r*1.3,y-r,x+dx+r*1.3,y+r],fill=255))
     c.put(m1,1); c.put(m2,2)
     return c
 
@@ -295,30 +309,28 @@ def cow():
     c.put(smooth_mask(soft),2)
     return c
 def snake():
-    c=Canvas(); random.seed(13)
+    # パイソン柄：ひし形に並んだ小さなうろこ。太い黒い帯で大きなひし形を作り、中ほど明るい
+    c=Canvas()
     yy,xx=np.mgrid[0:H,0:W].astype(np.float32)
-    seeds=[]; nx,ny=12,4
-    for gx in range(nx):
-        for gy in range(ny):
-            seeds.append(((gx+0.5+(random.random()-0.5)*0.6)*W/nx,(gy+0.5+(random.random()-0.5)*0.5)*H/ny))
-    d1=np.full((H,W),1e9,np.float32); d2=np.full((H,W),1e9,np.float32); idx=np.zeros((H,W),np.int32)
-    for k,(sx,sy) in enumerate(seeds):
-        for dx in (-W,0,W):
-            dd=np.sqrt((xx-sx-dx)**2+((yy-sy)*1.3)**2)
-            closer=dd<d1
-            d2=np.where(closer,d1,np.minimum(d2,dd)); idx=np.where(closer,k,idx); d1=np.minimum(d1,dd)
-    edge=d2-d1
-    chosen=[k for k in range(len(seeds)) if random.random()<0.55]
-    patch=np.isin(idx,chosen).astype(np.float32)
-    inner=np.clip((edge-9*S)/(3*S),0,1)
-    rim=patch*np.clip((edge-3*S)/(2*S),0,1)*(1-inner)
-    c.put(smooth_mask(patch*inner),1)
-    c.put(smooth_mask(rim),2)
-    sc=14*S
-    u=xx/sc+yy/sc; v=xx/sc-yy/sc
-    fu=np.abs(u-np.round(u)); fv=np.abs(v-np.round(v))
-    lines=np.clip(1-np.minimum(fu,fv)*sc/(1.6*S),0,1)
-    c.put(smooth_mask(lines),2,0.5)
+    s=W/24                          # うろこの大きさ（W/24でつなぎ目なし）（W が割り切れる）
+    u=(xx+yy)/s; v=(xx-yy)/s
+    iu=np.floor(u); iv=np.floor(v); fu=u-iu; fv=v-iv
+    # うろこの中心
+    cxp=(iu+0.5+iv+0.5)*s/2; cyp=(iu+0.5-(iv+0.5))*s/2
+    P=256*S
+    Uc=cxp+cyp; Vc=cxp-cyp
+    du=np.abs(((Uc/P)%1.0)-0.5)*P; dv=np.abs(((Vc/P)%1.0)-0.5)*P
+    dist=P/2-np.maximum(du,dv)      # 大きなひし形の線までの距離
+    dist=np.minimum(P/2-du,P/2-dv)
+    band=13*S
+    tt=np.clip((dist-band)/(P*0.32-band),0,1)
+    black=(dist<band).astype(np.float32)
+    gap=((fu<0.13)|(fu>0.87)|(fv<0.13)|(fv>0.87)).astype(np.float32)
+    # 黒い帯 → 濃い色、帯の近く → やや濃い、中心 → 明るい
+    c.put(smooth_mask(black),2)
+    c.put(smooth_mask((1-black)*(1-tt)),1,0.9)
+    c.put(smooth_mask((1-black)*tt*tt),3,0.9)
+    c.put(smooth_mask(gap),2,0.55)
     return c
 
 pats={'check':check,'stripe':stripe,'paisley':paisley,'camo':camo,'lace':lace,'raimon':raimon,'bubble':bubble,
