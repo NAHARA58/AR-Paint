@@ -562,5 +562,12 @@ os.makedirs('/tmp/deco/out',exist_ok=True)
 for k,f in pats.items():
     r=f()
     img=r if isinstance(r,Image.Image) else r.out()
+    # 重みの合計が1を超えないようにそろえる（超えると色が飛んで点々が出る）
+    a=np.asarray(img.convert('RGB')).astype(np.float32)
+    if k=='lace':
+        a[...,1]=np.minimum(a[...,1],255-a[...,0])      # レース：模様の下の網目は消す
+    else:
+        t=a.sum(-1,keepdims=True); a=np.where(t>255,a*255/np.maximum(t,1),a)
+    img=Image.fromarray(np.clip(a+0.5,0,255).astype(np.uint8))
     img.save(f'/tmp/deco/out/{k}.png')
     print(k)

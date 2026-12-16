@@ -43,13 +43,13 @@ enum DecoPattern: String, CaseIterable {
         case .lace: return [c, l(0.85), l(0.6), c]          // 地＝チュール、色1＝レース、色2＝網目（B は透け具合）
         case .raimon: return [w, c, c, c]
         case .bubble: return [c, c, c, w]
-        case .zebra: return [l(0.92), c, d(0.88), c]
+        case .zebra: return [c, c, d(0.88), c]
         case .tiger: return [c, c, d(0.88), c]
         case .leopard: return [l(0.35), d(0.15), d(0.88), c]
         case .giraffe:
             // レインボー・マーブルは地も模様も同じ色が掛かって薄く見えるので、模様をはっきり暗くする
             return rainbow ? [c, d(0.62), d(0.62), d(0.62)] : [l(0.8), d(0.3), c, c]
-        case .cow: return [l(0.92), c, d(0.88), c]
+        case .cow: return [c, c, d(0.88), c]
         case .snake: return [c, d(0.5), d(0.85), l(0.6)]
         }
     }
