@@ -347,7 +347,7 @@ struct Mesh {
     }
 
     /// 柄を貼る立方体（ブロックのデコレーション用）。各面に柄の画像の一部（正方形）を貼る
-    mutating func addCubeUV(_ center: V3, _ half: Float, cell: SIMD3<Int32>, color: V3? = nil) {
+    mutating func addCubeUV(_ center: V3, _ half: Float, cell: SIMD3<Int32>, color: V3? = nil, seamless: Bool = true) {
         let faces: [(V3, V3, V3)] = [
             (V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)),
             (V3(-1, 0, 0), V3(0, 1, 0), V3(0, 0, -1)),
@@ -356,17 +356,25 @@ struct Mesh {
             (V3(0, 0, 1), V3(1, 0, 0), V3(0, 1, 0)),
             (V3(0, 0, -1), V3(-1, 0, 0), V3(0, 1, 0)),
         ]
-        // 柄の画像（横:縦 = 2:1）を 4×2 の正方形に分け、マス目の位置でどこを貼るか決める（隣のブロックで柄が変わる）
+        // 柄の画像（横:縦 = 2:1）を 4×2 マス分の大きさで貼る
         func m(_ v: Int32, _ n: Int32) -> Float { Float(((v % n) + n) % n) }
         let u0 = m(cell.x &+ cell.z, 4) * 0.25
         let v0 = m(cell.y, 2) * 0.5
+        let cf = V3(Float(cell.x), Float(cell.y), Float(cell.z))
         for (nrm, u, v) in faces {
             let base = UInt32(pos.count)
             let c = center + nrm * half
             for (a, b) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
                 pos.append(c + u * (a * half) + v * (b * half))
                 nor.append(nrm)
-                uv.append(SIMD2<Float>(u0 + (a + 1) * 0.125, v0 + (1 - b) * 0.25))
+                if seamless {
+                    // マス目の位置そのもので柄の位置を決める → 上下左右のブロックで柄がつながる
+                    let p = cf + nrm * 0.5 + u * (a * 0.5) + v * (b * 0.5)
+                    let q: SIMD2<Float> = abs(nrm.x) > 0.5 ? SIMD2(p.z, p.y) : (abs(nrm.y) > 0.5 ? SIMD2(p.x, p.z) : SIMD2(p.x, p.y))
+                    uv.append(SIMD2<Float>(q.x / 4, -q.y / 2))
+                } else {
+                    uv.append(SIMD2<Float>(u0 + (a + 1) * 0.125, v0 + (1 - b) * 0.25))
+                }
                 if let color { col.append(color) }
             }
             idx += [base, base + 1, base + 2, base, base + 2, base + 3]
@@ -530,18 +538,20 @@ enum BrushMaterials {
     private static func deco(_ p: DecoPattern, _ c: UIColor, keepWhite: Bool = false, base: DecoBase = .ribbon,
                              rainbow: Bool = false) -> SCNMaterial {
         let m = SCNMaterial()
+        // ブロックは上下のブロックとも柄がつながるよう、縦は折り返して並べる（レースは1面ずつ）
+        let tileV = base == .block && p != .lace
         let mask = keepWhite ? p.whiteMask() : nil
         if let mask {
             // 白のままにする部分の量を発光の画像に入れておき、シェーダーで白に戻す（頂点カラーが掛からない）
             m.emission.contents = mask
             m.emission.wrapS = .repeat
-            m.emission.wrapT = .clamp
+            m.emission.wrapT = tileV ? .mirror : .clamp
             m.emission.mipFilter = .linear
         }
         m.lightingModel = .constant
         m.diffuse.contents = p.image(c, rainbow: rainbow)
         m.diffuse.wrapS = .repeat
-        m.diffuse.wrapT = .clamp
+        m.diffuse.wrapT = tileV ? .mirror : .clamp
         m.diffuse.mipFilter = .linear
         m.isDoubleSided = true
         if p.isTranslucent {
@@ -1305,7 +1315,7 @@ final class Stroke {
                 : Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * Float(kinds)) % kinds
             let tint: V3? = !metalRainbow && rainbow && owner < hues.count ? multiColor(owner) : nil
             if brush.isDeco {
-                ms[0].addCubeUV(center, s * 0.5, cell: k, color: tint)
+                ms[0].addCubeUV(center, s * 0.5, cell: k, color: tint, seamless: brush.decoPattern != .lace)
             } else {
                 ms[shade].addCube(center, s * 0.5, color: tint)
             }
