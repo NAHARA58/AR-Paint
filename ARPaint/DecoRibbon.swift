@@ -24,7 +24,7 @@ enum DecoPattern: String, CaseIterable {
     }
 
     /// 地の色・色1・色2・色3（選んだ色 c から作る）
-    func palette(_ c: UIColor) -> [UIColor] {
+    func palette(_ c: UIColor, rainbow: Bool = false) -> [UIColor] {
         func d(_ t: CGFloat) -> UIColor { c.blended(with: .black, amount: t) }
         func l(_ t: CGFloat) -> UIColor { c.blended(with: .white, amount: t) }
         let w = UIColor.white
@@ -39,7 +39,9 @@ enum DecoPattern: String, CaseIterable {
         case .zebra: return [l(0.92), c, d(0.88), c]
         case .tiger: return [c, c, d(0.88), c]
         case .leopard: return [l(0.35), d(0.15), d(0.88), c]
-        case .giraffe: return [l(0.8), d(0.3), c, c]
+        case .giraffe:
+            // レインボー・マーブルは地も模様も同じ色が掛かって薄く見えるので、模様をはっきり暗くする
+            return rainbow ? [c, d(0.62), d(0.62), d(0.62)] : [l(0.8), d(0.3), c, c]
         case .cow: return [l(0.92), c, d(0.88), c]
         case .snake: return [c, d(0.5), d(0.85), l(0.6)]
         }
@@ -113,15 +115,15 @@ enum DecoPattern: String, CaseIterable {
     }
 
     /// 選んだ色で塗った模様の画像（同じ柄・同じ色は使い回す）
-    func image(_ c: UIColor) -> UIImage {
+    func image(_ c: UIColor, rainbow: Bool = false) -> UIImage {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let key = "\(rawValue)|\(String(format: "%.3f,%.3f,%.3f", r, g, b))"
+        let key = "\(rawValue)|\(rainbow)|\(String(format: "%.3f,%.3f,%.3f", r, g, b))"
         Self.lock.lock()
         if let img = Self.imageCache[key] { Self.lock.unlock(); return img }
         Self.lock.unlock()
         guard let wt = weights() else { return UIImage() }
-        let pal = palette(c).map { col -> (Float, Float, Float) in
+        let pal = palette(c, rainbow: rainbow).map { col -> (Float, Float, Float) in
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             col.getRed(&r, green: &g, blue: &b, alpha: &a)
             return (Float(r), Float(g), Float(b))

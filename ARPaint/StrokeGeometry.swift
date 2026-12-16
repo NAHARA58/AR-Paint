@@ -492,7 +492,7 @@ enum BrushMaterials {
             case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
                 // 白い部分（ある柄だけ）は虹色にせず白のまま
                 let p = brush.decoPattern ?? .check
-                return [deco(p, w, keepWhite: p.fixedWhiteSlot != nil, base: decoBase)]
+                return [deco(p, w, keepWhite: p.fixedWhiteSlot != nil, base: decoBase, rainbow: true)]
             default: return make(brush, w)
             }
         }
@@ -527,7 +527,8 @@ enum BrushMaterials {
     }
 
     /// デコレーションリボン：柄の画像を貼った帯。正面から見たとき柄の色がそのまま見えるよう陰影は控えめ
-    private static func deco(_ p: DecoPattern, _ c: UIColor, keepWhite: Bool = false, base: DecoBase = .ribbon) -> SCNMaterial {
+    private static func deco(_ p: DecoPattern, _ c: UIColor, keepWhite: Bool = false, base: DecoBase = .ribbon,
+                             rainbow: Bool = false) -> SCNMaterial {
         let m = SCNMaterial()
         let mask = keepWhite ? p.whiteMask() : nil
         if let mask {
@@ -538,7 +539,7 @@ enum BrushMaterials {
             m.emission.mipFilter = .linear
         }
         m.lightingModel = .constant
-        m.diffuse.contents = p.image(c)
+        m.diffuse.contents = p.image(c, rainbow: rainbow)
         m.diffuse.wrapS = .repeat
         m.diffuse.wrapT = .clamp
         m.diffuse.mipFilter = .linear
