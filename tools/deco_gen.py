@@ -355,14 +355,22 @@ def tiger():
 
 def leopard():
     # ヒョウ柄：びっしり並んだロゼット（黒い「C」が2〜4個の切れた輪、中は少し濃い茶色）
-    c=Canvas(); random.seed(5)
-    pts=[]; nx,ny=7,3
-    for gx in range(nx):
-        for gy in range(ny):
-            pts.append(((gx+0.5+(gy%2)*0.5+(random.random()-0.5)*0.12)*W/nx,(gy+0.5+(random.random()-0.5)*0.1)*H/ny))
+    c=Canvas(); random.seed(5); shapes=[]
+    # 不規則に並べる。ただし模様どうしはくっつかない（外側の半径の和＋すき間 以上離す）
+    pts=[]; rads=[]; tries=0
+    while tries<20000:
+        tries+=1
+        x=random.random()*W; y=random.uniform(0.06,0.94)*H
+        rx=(21+random.random()*6)*S; ry=rx*(0.78+random.random()*0.2)
+        R=rx*1.12+3*S
+        ok=True
+        for (px,py),(pr) in zip(pts,rads):
+            for dx in (-W,0,W):
+                if math.hypot(x-px-dx,y-py)<R+pr+4*S: ok=False; break
+            if not ok: break
+        if ok: pts.append((x,y)); rads.append(R); shapes.append((rx,ry))
     m1=c.mask(); d1=ImageDraw.Draw(m1); m2=c.mask(); d2=ImageDraw.Draw(m2)
-    for x,y in pts:
-        rx=(22+random.random()*4)*S; ry=rx*(0.8+random.random()*0.15)
+    for (x,y),(rx,ry) in zip(pts,shapes):
         segs=random.choice([2,3,3,4]); start=random.random()*6.28
         blobr=[0.86+random.random()*0.16 for _ in range(24)]
         ph=random.random()*6
@@ -383,11 +391,11 @@ def leopard():
                 d2.polygon(P+Q[::-1],fill=255)
         for dx in (-W,0,W): f(dx)
     dots=0; tries=0
-    while dots<30 and tries<3000:
+    while dots<40 and tries<3000:
         tries+=1
         x=random.random()*W; y=random.random()*H; r=random.choice([3,4,5,6])*S
         # ロゼットにくっつかない場所だけ
-        if min(math.hypot(x-px-dx,y-py) for px,py in pts for dx in (-W,0,W))<44*S: continue
+        if min(math.hypot(x-px-dx,y-py)-pr for (px,py),pr in zip(pts,rads) for dx in (-W,0,W))<6*S: continue
         dots+=1
         wrapdraw(lambda dx: d2.ellipse([x+dx-r*1.3,y-r,x+dx+r*1.3,y+r],fill=255))
     c.put(m1,1); c.put(m2,2)
