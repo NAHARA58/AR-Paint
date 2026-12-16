@@ -325,12 +325,12 @@ struct Mesh {
         for i in range {
             let r = radius(i)
             for k in 0...sides {
-                // 柄の縦の真ん中（v = 0.5）が画面の方（b の向き）に来るよう、−90° ずらして巻く。継ぎ目は裏側
-                let a = Float(k) / Float(sides) * 2 * .pi - .pi / 2
+                // 柄の縦を周りに2回（折り返して）巻く。縦の真ん中（v = 0.5）が画面の方（b の向き）と裏に来る
+                let a = Float(k) / Float(sides) * 2 * .pi
                 let d = cos(a) * f.n[i] + sin(a) * f.b[i]
                 pos.append(pts[i] + d * r)
                 nor.append(d)
-                uv.append(SIMD2<Float>(arc[i] / tileLen, Float(k) / Float(sides)))
+                uv.append(SIMD2<Float>(arc[i] / tileLen, Float(k) / Float(sides) * 2))
                 if let pc = pointColors { col.append(pc[i]) }
             }
         }
@@ -539,7 +539,7 @@ enum BrushMaterials {
                              rainbow: Bool = false) -> SCNMaterial {
         let m = SCNMaterial()
         // ブロックは上下のブロックとも柄がつながるよう、縦は折り返して並べる（レースは1面ずつ）
-        let tileV = base == .block && p != .lace
+        let tileV = (base == .block && p != .lace) || base == .metallic
         let mask = keepWhite ? p.whiteMask() : nil
         if let mask {
             // 白のままにする部分の量を発光の画像に入れておき、シェーダーで白に戻す（頂点カラーが掛からない）
@@ -565,11 +565,17 @@ enum BrushMaterials {
         case .ribbon:
             shade = "_output.color.rgb = base * (0.82 + 0.18 * facing) + float3(hl * 0.25) * _surface.diffuse.a;"
         case .metallic:
+            // 金属：周りの景色の映り込み（明るい帯と暗い帯）と強いハイライト
             shade = """
-            float hl2 = pow(max(dot(reflect(-sv, sn), normalize(float3(-0.5, 0.6, 0.4))), 0.0), 12.0);
-            float rim = pow(1.0 - facing, 2.0);
-            float band = smoothstep(0.55, 0.9, sn.y * 0.5 + 0.5);
-            _output.color.rgb = base * (0.45 + 0.55 * facing) * (0.85 + 0.3 * band) + float3(hl * 1.1 + hl2 * 0.35) + float3(rim * 0.12);
+            float3 rr = reflect(-sv, sn);
+            float ry = rr.y;
+            float env = 0.22
+                      + 0.5 * smoothstep(-0.05, 0.7, ry)
+                      + 1.1 * exp(-((ry - 0.12) / 0.11) * ((ry - 0.12) / 0.11))
+                      + 0.3 * exp(-((ry + 0.45) / 0.15) * ((ry + 0.45) / 0.15));
+            float sp = pow(max(dot(rr, normalize(float3(0.35, 0.8, 0.45))), 0.0), 60.0);
+            float rim = pow(1.0 - facing, 3.0);
+            _output.color.rgb = base * env + float3(sp * 1.3 + hl * 0.35) + base * rim * 0.4;
             """
         case .block:
             shade = """
@@ -1642,7 +1648,7 @@ final class Stroke {
                 let tr = r * 1.6
                 let circ = 2 * Float.pi * tr
                 var m = mesh()
-                m.addTubeUV(pts, f, range, sides: 16, arc: arc, tileLen: circ * 2,
+                m.addTubeUV(pts, f, range, sides: 16, arc: arc, tileLen: circ,
                             radius: { i in
                                 let a = Float(i) / 3, b = finished ? Float(n - 1 - i) / 3 : 1
                                 let t = min(1, min(a, b))
