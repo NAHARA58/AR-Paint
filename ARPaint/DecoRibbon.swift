@@ -121,11 +121,14 @@ enum DecoPattern: String, CaseIterable {
         return r
     }
 
-    /// 選んだ色で塗った模様の画像（同じ柄・同じ色は使い回す）
-    func image(_ c: UIColor, rainbow: Bool = false) -> UIImage {
+    /// 一覧の見本用の小さい画像（1/4 の大きさ。作る手間が 1/16 で済む）
+    func previewImage(_ c: UIColor, rainbow: Bool = false) -> UIImage { image(c, rainbow: rainbow, step: 4) }
+
+    /// 選んだ色で塗った模様の画像（同じ柄・同じ色は使い回す）。step > 1 なら間引いた小さい画像
+    func image(_ c: UIColor, rainbow: Bool = false, step: Int = 1) -> UIImage {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let key = "\(rawValue)|\(rainbow)|\(String(format: "%.3f,%.3f,%.3f", r, g, b))"
+        let key = "\(rawValue)|\(rainbow)|\(step)|\(String(format: "%.3f,%.3f,%.3f", r, g, b))"
         Self.lock.lock()
         if let img = Self.imageCache[key] { Self.lock.unlock(); return img }
         Self.lock.unlock()
@@ -135,10 +138,13 @@ enum DecoPattern: String, CaseIterable {
             col.getRed(&r, green: &g, blue: &b, alpha: &a)
             return (Float(r), Float(g), Float(b))
         }
-        let n = wt.w * wt.h
+        let st = max(1, step)
+        let ow = wt.w / st, oh = wt.h / st
+        let n = ow * oh
         var out = [UInt8](repeating: 255, count: n * 4)
         for i in 0..<n {
-            let w1 = Float(wt.px[i * 4]) / 255, w2 = Float(wt.px[i * 4 + 1]) / 255, w3 = Float(wt.px[i * 4 + 2]) / 255
+            let j = ((i / ow) * st) * wt.w + (i % ow) * st     // 元の画像での位置
+            let w1 = Float(wt.px[j * 4]) / 255, w2 = Float(wt.px[j * 4 + 1]) / 255, w3 = Float(wt.px[j * 4 + 2]) / 255
             var rr: Float, gg: Float, bb: Float, alpha: Float = 1
             if isTranslucent {
                 // レース：B は透け具合
@@ -161,12 +167,16 @@ enum DecoPattern: String, CaseIterable {
         }
         let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let provider = CGDataProvider(data: Data(out) as CFData),
-              let cg = CGImage(width: wt.w, height: wt.h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: wt.w * 4,
+              let cg = CGImage(width: ow, height: oh, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: ow * 4,
                                space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
                                provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
         else { return UIImage() }
         let img = UIImage(cgImage: cg)
-        Self.lock.lock(); Self.imageCache[key] = img; Self.lock.unlock()
+        Self.lock.lock()
+        // 色を何度も変えると画像がたまるので、ある程度たまったら捨てる（メモリを使いすぎない）
+        if Self.imageCache.count > 80 { Self.imageCache.removeAll() }
+        Self.imageCache[key] = img
+        Self.lock.unlock()
         return img
     }
 }

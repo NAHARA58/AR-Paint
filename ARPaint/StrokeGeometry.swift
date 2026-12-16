@@ -295,7 +295,8 @@ struct Mesh {
         }
     }
 
-    mutating func addCube(_ center: V3, _ half: Float, color: V3? = nil) {
+    /// open: 面ごとに描くかどうか（+x, −x, +y, −y, +z, −z の順）。隣にブロックがある面は見えないので描かない
+    mutating func addCube(_ center: V3, _ half: Float, color: V3? = nil, open: [Bool]? = nil) {
         let faces: [(V3, V3, V3)] = [
             (V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)),
             (V3(-1, 0, 0), V3(0, 1, 0), V3(0, 0, -1)),
@@ -304,7 +305,8 @@ struct Mesh {
             (V3(0, 0, 1), V3(1, 0, 0), V3(0, 1, 0)),
             (V3(0, 0, -1), V3(-1, 0, 0), V3(0, 1, 0)),
         ]
-        for (nrm, u, v) in faces {
+        for (fi, (nrm, u, v)) in faces.enumerated() {
+            if let open, !open[fi] { continue }
             let base = UInt32(pos.count)
             let c = center + nrm * half
             for (a, b) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
@@ -347,7 +349,8 @@ struct Mesh {
     }
 
     /// 柄を貼る立方体（ブロックのデコレーション用）。各面に柄の画像の一部（正方形）を貼る
-    mutating func addCubeUV(_ center: V3, _ half: Float, cell: SIMD3<Int32>, color: V3? = nil, seamless: Bool = true) {
+    mutating func addCubeUV(_ center: V3, _ half: Float, cell: SIMD3<Int32>, color: V3? = nil, seamless: Bool = true,
+                            open: [Bool]? = nil) {
         let faces: [(V3, V3, V3)] = [
             (V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)),
             (V3(-1, 0, 0), V3(0, 1, 0), V3(0, 0, -1)),
@@ -361,7 +364,8 @@ struct Mesh {
         let u0 = m(cell.x &+ cell.z, 4) * 0.25
         let v0 = m(cell.y, 2) * 0.5
         let cf = V3(Float(cell.x), Float(cell.y), Float(cell.z))
-        for (nrm, u, v) in faces {
+        for (fi, (nrm, u, v)) in faces.enumerated() {
+            if let open, !open[fi] { continue }
             let base = UInt32(pos.count)
             let c = center + nrm * half
             for (a, b) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
@@ -1308,6 +1312,9 @@ final class Stroke {
         return min(n - 1, Int(h * Float(n)))
     }
 
+    /// 立方体の面の向きに合わせた隣のマス（+x, −x, +y, −y, +z, −z）
+    static let cubeDirs: [SIMD3<Int32>] = [SIMD3(1, 0, 0), SIMD3(-1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, -1, 0), SIMD3(0, 0, 1), SIMD3(0, 0, -1)]
+
     private func buildVoxels(own: Range<Int>) -> [(SCNGeometry, Int)] {
         updateVoxels()
         let s = voxelSize
@@ -1320,10 +1327,16 @@ final class Stroke {
                 ? hueBand(owner)
                 : Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * Float(kinds)) % kinds
             let tint: V3? = !metalRainbow && rainbow && owner < hues.count ? multiColor(owner) : nil
+            // 隣のマスにもブロックがある面は外から見えないので描かない（頂点・面の数を大きく減らす）
+            let open = Stroke.cubeDirs.map { d -> Bool in
+                let nb = k &+ d
+                return !voxelSet.contains(nb) || hiddenVoxels.contains(nb)
+            }
+            if !open.contains(true) { continue }
             if brush.isDeco {
-                ms[0].addCubeUV(center, s * 0.5, cell: k, color: tint, seamless: brush.decoPattern != .lace)
+                ms[0].addCubeUV(center, s * 0.5, cell: k, color: tint, seamless: brush.decoPattern != .lace, open: open)
             } else {
-                ms[shade].addCube(center, s * 0.5, color: tint)
+                ms[shade].addCube(center, s * 0.5, color: tint, open: open)
             }
         }
         var out: [(SCNGeometry, Int)] = []
@@ -1648,7 +1661,7 @@ final class Stroke {
                 let tr = r * 1.6
                 let circ = 2 * Float.pi * tr
                 var m = mesh()
-                m.addTubeUV(pts, f, range, sides: 16, arc: arc, tileLen: circ,
+                m.addTubeUV(pts, f, range, sides: 12, arc: arc, tileLen: circ,
                             radius: { i in
                                 let a = Float(i) / 3, b = finished ? Float(n - 1 - i) / 3 : 1
                                 let t = min(1, min(a, b))
