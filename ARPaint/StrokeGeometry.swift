@@ -430,7 +430,7 @@ enum BrushMaterials {
                 }
                 return ms
             case .voxelSimple: return [lambert(w)]
-            case .decoCheck, .decoStripe, .decoRaimon, .decoBubble:
+            case .decoCheck, .decoStripe, .decoRaimon, .decoBubble, .decoPaisley:
                 // 白い部分は虹色にせず白のまま
                 return [deco(brush.decoPattern ?? .check, w, keepWhite: true)]
             default: return make(brush, w)

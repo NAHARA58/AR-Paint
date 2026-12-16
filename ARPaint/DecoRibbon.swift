@@ -49,7 +49,7 @@ enum DecoPattern: String, CaseIterable {
     var fixedWhiteSlot: Int? {
         switch self {
         case .check, .raimon: return 0
-        case .stripe, .bubble: return 3
+        case .stripe, .bubble, .paisley: return 3
         default: return nil
         }
     }
