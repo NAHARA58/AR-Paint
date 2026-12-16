@@ -1067,6 +1067,16 @@ final class Stroke {
         } else {
             hues = s.hues.count == s.points.count ? s.hues : [Float](repeating: 0, count: s.points.count)
         }
+        // グラデーション（マーブル）に塗り直すとき、色の位置（hues）が前の範囲から外れていたら範囲を合わせ直す。
+        // （レインボーで塗り直すと位置が置きかわるので、そのままだとグラデーションの片端の色だけになる）
+        if let ramp, !ramp.repeating, let lo = hues.min(), let hi = hues.max(), hi - lo > 1e-5 {
+            if let sp = rampSpan {
+                let a = min(sp.x, sp.y), b = max(sp.x, sp.y), tol = (b - a) * 0.02 + 1e-5
+                if lo < a - tol || hi > b + tol { rampSpan = SIMD2(lo, hi) }
+            } else if (hues.first ?? 0) != lo || (hues.last ?? 0) != hi {
+                rampSpan = SIMD2(lo, hi)
+            }
+        }
         finished = true
         chunkStarts = [0]
         while points.count - chunkStarts[chunkStarts.count - 1] > Stroke.chunkSize {
