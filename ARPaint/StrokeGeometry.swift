@@ -755,24 +755,6 @@ enum BrushMaterials {
         m.lightingModel = .constant
         m.diffuse.contents = c
         m.isDoubleSided = true
-        // 形ごとの陰影：リボンは控えめ、メタリックは強い映り込みとふちの暗さ、ブロックは面ごとの明るさ
-        let shade: String
-        switch base {
-        case .ribbon:
-            shade = "_output.color.rgb = base * (0.82 + 0.18 * facing) + float3(hl * 0.25) * _surface.diffuse.a;"
-        case .metallic:
-            shade = """
-            float hl2 = pow(max(dot(reflect(-sv, sn), normalize(float3(-0.5, 0.6, 0.4))), 0.0), 12.0);
-            float rim = pow(1.0 - facing, 2.0);
-            float band = smoothstep(0.55, 0.9, sn.y * 0.5 + 0.5);
-            _output.color.rgb = base * (0.45 + 0.55 * facing) * (0.85 + 0.3 * band) + float3(hl * 1.1 + hl2 * 0.35) + float3(rim * 0.12);
-            """
-        case .block:
-            shade = """
-            float lit = 0.72 + 0.28 * clamp(dot(sn, normalize(float3(0.35, 0.85, 0.4))), 0.0, 1.0);
-            _output.color.rgb = base * lit + float3(hl * 0.15);
-            """
-        }
         m.shaderModifiers = [.fragment: """
         float3 sn = normalize(_surface.normal);
         float3 sv = normalize(_surface.view);
