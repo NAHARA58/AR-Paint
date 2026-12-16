@@ -385,6 +385,37 @@ struct Mesh {
         }
     }
 
+    /// ふっくらした平たい形（ハート・星）。輪郭を中心へ縮めながら前後にふくらませる
+    mutating func addPuffy(_ center: V3, ax: V3, ay: V3, az: V3, outline: [SIMD2<Float>], size: Float, thick: Float,
+                           rings: Int = 5, color: V3? = nil) {
+        let m = outline.count
+        for side in [Float(1), -1] {
+            let base = UInt32(pos.count)
+            for k in 0...rings {
+                let th = Float(k) / Float(rings) * .pi / 2
+                let s = cos(th), z = sin(th) * thick * side
+                for q in outline {
+                    let R2 = max(1e-4, simd_length_squared(q))
+                    let p2 = q * s
+                    pos.append(center + (ax * p2.x + ay * p2.y) * size + az * z)
+                    // ふくらみの面の向き（楕円体と同じ考え方）
+                    let g2 = p2 / R2 / size
+                    let nz = z / (thick * thick)
+                    nor.append(simd_normalize(ax * g2.x + ay * g2.y + az * nz + az * (side * 1e-4)))
+                    if let color { col.append(color) }
+                }
+            }
+            let mm = UInt32(m)
+            for k in 0..<UInt32(rings) {
+                for j in 0..<mm {
+                    let a = base + k * mm + j, b = base + k * mm + (j + 1) % mm
+                    let c = a + mm, d = b + mm
+                    if side > 0 { idx += [a, b, c, b, d, c] } else { idx += [a, c, b, b, c, d] }
+                }
+            }
+        }
+    }
+
     mutating func addSphere(_ center: V3, _ r: Float, lat: Int = 6, lon: Int = 10, color: V3? = nil) {
         let base = UInt32(pos.count)
         for i in 0...lat {
@@ -436,7 +467,7 @@ enum BrushMaterials {
     /// 新しく材質を作る（手を加えてよい、ほかの線と共有していない材質）
     private static func makeNew(_ brush: Brush, _ c: UIColor, rainbow: Bool = false, ramp: ColorRamp? = nil,
                                 decoBase: DecoBase = .ribbon) -> [SCNMaterial] {
-        if let ramp, brush == .metallic || brush == .voxelMetal || brush == .dotsMetal {
+        if let ramp, brush == .metallic || brush == .voxelMetal || brush == .dotsMetal || brush == .dotsHeart || brush == .dotsStar {
             // 金属は映り込みが色を消すので、グラデーションの色ごとの金属材質を使い分ける
             let key = "\(ramp.colors)"
             if let ms = gradientMetalCache[key] { return ms }
@@ -466,7 +497,7 @@ enum BrushMaterials {
             let w = UIColor.white
             switch brush {
             // 金属は映り込みが色を消してしまうので、色相ごとの金属材質を使い分ける
-            case .metallic, .voxelMetal, .dotsMetal: return rainbowMetal
+            case .metallic, .voxelMetal, .dotsMetal, .dotsHeart, .dotsStar: return rainbowMetal
             case .marker, .watercolor:
                 // 頂点カラーだと透明度が効かないので、シェーダーで透けさせる
                 let ms = makeNew(brush, w)
@@ -526,7 +557,7 @@ enum BrushMaterials {
             return [flat(c.blended(with: .white, amount: 0.55), 1, depthWrite: true), glow]
         case .ribbon: return [shaded(c, edge: 0.8, spec: 0.45, shininess: 50)]
         case .dots: return [shaded(c, edge: 0.75, spec: 0.3, shininess: 40)]
-        case .dotsMetal: return [metal(c, bright: true)]
+        case .dotsMetal, .dotsHeart, .dotsStar: return [metal(c, bright: true)]
         case .voxelSimple: return [block(c)]
         case .voxelMetal: return [blockMetalStrong(c)]
         case .voxel:
@@ -1369,12 +1400,13 @@ final class Stroke {
         // 筒の始まり（全体の最初の点）と終わり（今いちばん新しい点）を丸く閉じる
         /// ドットの玉を置く場所（点の番号と位置）。
         /// 直線・曲線は、線の長さに沿って等間隔に置き、玉と玉の間を玉の半分あける（カーブでもくっつかない）
-        func dotSpots() -> [(Int, V3)] {
-            guard shapeParams != nil, n >= 2 else {
+        func dotSpots(step fixedStep: Float? = nil) -> [(Int, V3)] {
+            // 間隔を決めたとき（ハート・星）は、手描きでも線の長さで等間隔に並べる
+            guard (shapeParams != nil || fixedStep != nil), n >= 2 else {
                 return own.filter { $0 % 4 == 0 }.map { ($0, pts[$0]) }
             }
             let dia = r * 1.1 * 2
-            let step = dia * 1.5
+            let step = fixedStep ?? dia * 1.5
             var spots: [(Int, V3)] = []
             if own.contains(0) { spots.append((0, pts[0])) }
             var next = step, acc: Float = 0
@@ -1691,6 +1723,23 @@ final class Stroke {
                 m.addSphere(p, r * 1.1, color: pcs?[i])
             }
             emit(m, 0)
+
+        case .dotsHeart, .dotsStar:
+            // 金属のハート・星。曲げても隣とぶつからないよう、大きさの3倍ほどの間をあけて並べる。
+            // いつも画面の方を向き、上下は世界の上向きにそろえる
+            let outline = brush == .dotsHeart ? DotShapes.heart : DotShapes.star
+            let size = r * 1.45
+            var ms = [Mesh](repeating: Mesh(), count: max(1, materials.count))
+            for (i, p) in dotSpots(step: size * 3.1) {
+                let az = simd_normalize(f.b[min(i, f.b.count - 1)])
+                var ay = V3(0, 1, 0) - az * simd_dot(V3(0, 1, 0), az)
+                if simd_length(ay) < 0.2 { ay = f.n[min(i, f.n.count - 1)] }
+                ay = simd_normalize(ay)
+                let ax = simd_cross(ay, az)
+                let b = rainbow && materials.count > 1 ? hueBand(i) : 0
+                ms[b].addPuffy(p, ax: ax, ay: ay, az: az, outline: outline, size: size, thick: size * 0.42)
+            }
+            for (bi, m) in ms.enumerated() { emit(m, bi) }
 
         case .dotsMetal:
             // 金属の玉。レインボー・グラデーションは玉ごとにその色の金属を使う

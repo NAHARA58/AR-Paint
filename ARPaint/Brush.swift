@@ -1,4 +1,5 @@
 import SwiftUI
+import simd
 
 enum Brush: String, CaseIterable, Identifiable {
     case brush
@@ -14,6 +15,8 @@ enum Brush: String, CaseIterable, Identifiable {
     case ribbon
     case dots
     case dotsMetal
+    case dotsHeart
+    case dotsStar
     case voxelSimple
     case voxel
     case voxelMetal
@@ -65,6 +68,8 @@ enum Brush: String, CaseIterable, Identifiable {
         case .ribbon: return tr("リボン", "Ribbon")
         case .dots: return tr("ドット（シンプル）", "Dots (simple)")
         case .dotsMetal: return tr("ドット（メタリック）", "Dots (metallic)")
+        case .dotsHeart: return tr("ドット（ハート）", "Dots (heart)")
+        case .dotsStar: return tr("ドット（スター）", "Dots (star)")
         case .voxelSimple: return tr("ブロック（シンプル）", "Blocks (simple)")
         case .voxel: return tr("ブロック（ランダム）", "Blocks (random)")
         case .voxelMetal: return tr("ブロック（メタリック）", "Blocks (metallic)")
@@ -180,6 +185,22 @@ struct BrushPreview: View {
                 ctx.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 7, lineCap: .round, dash: [0.1, 9]))
                 ctx.stroke(path.offsetBy(dx: -1.2, dy: -1.4), with: .color(Color.white.opacity(0.85)),
                            style: StrokeStyle(lineWidth: 2.2, lineCap: .round, dash: [0.1, 9]))
+            case .dotsHeart, .dotsStar:
+                // 金属のハート・星を間をあけて並べる（白い光を重ねる）
+                let outline = brush == .dotsHeart ? DotShapes.heart : DotShapes.star
+                for k in 0..<6 {
+                    let c = point(0.06 + CGFloat(k) * 0.176)
+                    let s: CGFloat = 5.2
+                    var p = Path()
+                    for (j, q) in outline.enumerated() {
+                        let pt = CGPoint(x: c.x + CGFloat(q.x) * s, y: c.y - CGFloat(q.y) * s)
+                        if j == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+                    }
+                    p.closeSubpath()
+                    ctx.fill(p, with: .color(color))
+                    ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2.6, y: c.y - 2.8, width: 2.2, height: 2.2)),
+                             with: .color(.white.opacity(0.85)))
+                }
             case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
                 // 柄の帯（模様を並べて貼る）
                 if let pat = brush.decoPattern {
@@ -245,5 +266,37 @@ struct BrushPreview: View {
                 }
             }
         }
+    }
+}
+
+
+/// ハート・星のドットの形（中心が原点、大きさはおよそ半径 1）
+enum DotShapes {
+    static let heart: [SIMD2<Float>] = {
+        var p: [SIMD2<Float>] = []
+        for i in 0..<48 {
+            let t = Float(i) / 48 * 2 * .pi
+            let x = 16 * pow(sin(t), 3)
+            let y = 13 * cos(t) - 5 * cos(2 * t) - 2 * cos(3 * t) - cos(4 * t)
+            p.append(SIMD2(x, y))
+        }
+        // 中心をそろえて、いちばん遠い点が 1 になるように
+        let lo = p.reduce(SIMD2<Float>(repeating: .infinity)) { simd_min($0, $1) }
+        let hi = p.reduce(SIMD2<Float>(repeating: -.infinity)) { simd_max($0, $1) }
+        let mid = (lo + hi) / 2
+        let s = max(hi.x - lo.x, hi.y - lo.y) / 2
+        let q = p.map { ($0 - mid) / s }
+        return ccw(q)
+    }()
+    /// 輪郭を反時計回りにそろえる（面の表裏をそろえるため）
+    static func ccw(_ p: [SIMD2<Float>]) -> [SIMD2<Float>] {
+        var area: Float = 0
+        for i in 0..<p.count { let a = p[i], b = p[(i + 1) % p.count]; area += a.x * b.y - b.x * a.y }
+        return area < 0 ? p.reversed() : p
+    }
+    static let star: [SIMD2<Float>] = (0..<10).map { i in
+        let a = Float.pi / 2 + Float(i) * .pi / 5
+        let r: Float = i % 2 == 0 ? 1 : 0.46
+        return SIMD2(cos(a) * r, sin(a) * r)
     }
 }
