@@ -36,6 +36,22 @@ enum Lang {
     /// 日本語・英語以外の訳（英語の文言 → [简体中文, 한국어, Deutsch, Français, Español, Português]）
     static let column: [String: Int] = ["zh-Hans": 0, "ko": 1, "de": 2, "fr": 3, "es": 4, "pt-BR": 5]
     static let table: [String: [String]] = [
+        "Decoration": ["装饰", "데코레이션", "Dekoration", "Décoration", "Decoración", "Decoração"],
+        "Block": ["方块", "블록", "Block", "Bloc", "Bloque", "Bloco"],
+        "Check": ["格纹", "체크", "Karo", "Vichy", "Cuadros", "Xadrez"],
+        "Stripe": ["条纹", "스트라이프", "Streifen", "Rayures", "Rayas", "Listras"],
+        "Paisley": ["佩斯利", "페이즐리", "Paisley", "Cachemire", "Cachemira", "Paisley"],
+        "Camouflage": ["迷彩", "위장무늬", "Camouflage", "Camouflage", "Camuflaje", "Camuflagem"],
+        "Lace": ["蕾丝", "레이스", "Spitze", "Dentelle", "Encaje", "Renda"],
+        "Greek key": ["回纹", "뇌문", "Mäander", "Grecque", "Greca", "Grega"],
+        "Bubble dots": ["泡泡圆点", "버블 도트", "Blasenpunkte", "Pois bulles", "Lunares burbuja", "Bolinhas bolha"],
+        "Zebra": ["斑马纹", "얼룩말 무늬", "Zebra", "Zèbre", "Cebra", "Zebra"],
+        "Tiger": ["虎纹", "호랑이 무늬", "Tiger", "Tigre", "Tigre", "Tigre"],
+        "Leopard": ["豹纹", "표범 무늬", "Leopard", "Léopard", "Leopardo", "Onça"],
+        "Giraffe": ["长颈鹿纹", "기린 무늬", "Giraffe", "Girafe", "Jirafa", "Girafa"],
+        "Cow": ["奶牛纹", "젖소 무늬", "Kuh", "Vache", "Vaca", "Vaca"],
+        "Snake": ["蛇纹", "뱀 무늬", "Schlange", "Serpent", "Serpiente", "Cobra"],
+        ": ": ["：", "：", ": ", " : ", ": ", ": "],
         "Brush": ["画笔", "브러시", "Pinsel", "Pinceau", "Pincel", "Pincel"],
         "Metallic": ["金属", "메탈릭", "Metallic", "Métallique", "Metálico", "Metálico"],
         "Ink brush": ["毛笔", "붓", "Tuschepinsel", "Pinceau à encre", "Pincel de tinta", "Pincel de tinta"],
