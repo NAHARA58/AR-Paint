@@ -81,27 +81,121 @@ def teardrop(d,cx,cy,r,ang,fill):
         P.append((x*r,y*r))
     ca,sa=math.cos(ang),math.sin(ang)
     d.polygon([(cx+x*ca-y*sa, cy+x*sa+y*ca) for x,y in P],fill=fill)
+def paisley_motif(L, seed):
+    # 1つのペイズリー（白い飾りの重み）を L×L の画像で作る。頭が下、しっぽが上で右に曲がる
+    from scipy.ndimage import distance_transform_edt as edt
+    rs=random.Random(seed)
+    R=L*0.17; cx,cy=L*0.45,L*0.62
+    def bez(p0,p1,p2,n=40):
+        return [((1-t)**2*p0[0]+2*(1-t)*t*p1[0]+t*t*p2[0],(1-t)**2*p0[1]+2*(1-t)*t*p1[1]+t*t*p2[1]) for t in [i/n for i in range(n+1)]]
+    tip=(cx+R*1.15,cy-R*2.35)
+    P=[]
+    for i in range(61):                       # 頭の丸（右から下を回って左へ）
+        a=math.radians(-15+i*(195/60)); P.append((cx+R*math.cos(a),cy+R*math.sin(a)))
+    P+=bez(P[-1],(cx-R*1.25,cy-R*1.6),tip)[1:]  # 左側からしっぽの先へ
+    P+=bez(tip,(cx+R*0.95,cy-R*1.2),P[0])[1:-1]  # しっぽから右側へ戻る
+    img=Image.new('L',(L,L),0); ImageDraw.Draw(img).polygon(P,fill=255)
+    F=np.asarray(img)>127
+    din=edt(F); dout=edt(~F)
+    o=np.zeros((L,L),np.float32)
+    def ring(a,b): return (F&(din>a)&(din<=b)).astype(np.float32)
+    # 輪郭（白い線）と内側の線
+    o=np.maximum(o,ring(0,2.6*S))
+    o=np.maximum(o,ring(14*S,16*S))
+    # 外側のスカラップ（小さな半円が並ぶふち）
+    def resample(P,step):
+        Q=[P[0]]; acc=0
+        PP=P+[P[0]]
+        for (x0,y0),(x1,y1) in zip(PP,PP[1:]):
+            seg=math.hypot(x1-x0,y1-y0); t=step-acc
+            while t<=seg:
+                Q.append((x0+(x1-x0)*t/seg,y0+(y1-y0)*t/seg)); t+=step
+            acc=(acc+seg)%step
+        return Q
+    sc=Image.new('L',(L,L),0); dsc=ImageDraw.Draw(sc)
+    cut=Image.new('L',(L,L),0); dct=ImageDraw.Draw(cut)
+    for x,y in resample(P,8.5*S):
+        r1=5.2*S; r2=3.2*S
+        dsc.ellipse([x-r1,y-r1,x+r1,y+r1],fill=255); dct.ellipse([x-r2,y-r2,x+r2,y+r2],fill=255)
+    scal=(np.asarray(sc)>127)&~(np.asarray(cut)>127)&(dout>1.2*S)
+    o=np.maximum(o,scal.astype(np.float32))
+    # 輪郭と内側の線のあいだに点を並べる
+    dots=Image.new('L',(L,L),0); dd=ImageDraw.Draw(dots)
+    Pin=[]
+    yy,xx=np.mgrid[0:L,0:L]
+    band=(din>=7.6*S)&(din<8.4*S)
+    ys,xs=np.nonzero(band)
+    # 角度順に並べて等間隔に点を置く
+    ang=np.arctan2(ys-cy+R*0.5,xs-cx)
+    order=np.argsort(ang); last=None
+    for k in order:
+        x,y=xs[k],ys[k]
+        if last is None or math.hypot(x-last[0],y-last[1])>=8*S:
+            r=2.6*S; dd.ellipse([x-r,y-r,x+r,y+r],fill=255); last=(x,y)
+    o=np.maximum(o,(np.asarray(dots)>127).astype(np.float32))
+    # 中の模様：頭に花、しっぽへ向かって葉のついた茎
+    inner=Image.new('L',(L,L),0); di=ImageDraw.Draw(inner)
+    fx,fy=cx-R*0.05,cy+R*0.12
+    pr=R*0.30
+    for j in range(8):
+        a=j*math.pi/4+0.2
+        px,py=fx+math.cos(a)*pr*0.9,fy+math.sin(a)*pr*0.9
+        pts=[]
+        for t in range(24):
+            u=t/23*2*math.pi
+            ex,ey=math.cos(u)*pr*0.62,math.sin(u)*pr*0.26
+            pts.append((px+ex*math.cos(a)-ey*math.sin(a),py+ex*math.sin(a)+ey*math.cos(a)))
+        di.polygon(pts,fill=255)
+    hole=R*0.13; di.ellipse([fx-hole,fy-hole,fx+hole,fy+hole],fill=0)
+    di.ellipse([fx-hole*0.55,fy-hole*0.55,fx+hole*0.55,fy+hole*0.55],fill=255)
+    stem=bez((fx,fy-pr*1.25),(cx-R*0.35,cy-R*1.2),(tip[0]-R*0.55,tip[1]+R*0.75),30)
+    di.line(stem,fill=255,width=int(2.4*S))
+    for k in range(3,30,5):
+        x,y=stem[k]; x2,y2=stem[min(k+1,30)]
+        a=math.atan2(y2-y,x2-x)
+        for side in (-1,1):
+            la=a+side*0.95; ll=R*0.34*(1-k/40)
+            mx,my=x+math.cos(la)*ll*0.55,y+math.sin(la)*ll*0.55
+            pts=[]
+            for t in range(20):
+                u=t/19*2*math.pi
+                ex,ey=math.cos(u)*ll*0.5,math.sin(u)*ll*0.17
+                pts.append((mx+ex*math.cos(la)-ey*math.sin(la),my+ex*math.sin(la)+ey*math.cos(la)))
+            di.polygon(pts,fill=255)
+    inn=(np.asarray(inner)>127)&(din>17*S)
+    o=np.maximum(o,inn.astype(np.float32))
+    return Image.fromarray((o*255).astype(np.uint8),'L')
 def paisley():
+    # ペイズリー（バンダナ風）：白いスカラップのふち・点の列・内側の線・花と葉。大きめに互い違いに並べる
     c=Canvas(); random.seed(3)
-    m=c.mask(); d=ImageDraw.Draw(m)
-    for i in range(120):
-        x=random.random()*W; y=random.random()*H; r=random.choice([2,3])*S
-        wrapdraw(lambda dx: d.ellipse([x+dx-r,y-r,x+dx+r,y+r],fill=255))
-    c.put(m,3,0.6)
-    spots=[(70,80,0.4),(200,170,2.6),(330,85,0.9),(450,170,3.4)]
-    for (x,y,a) in spots:
+    m=c.mask()
+    L=int(310*S)
+    spots=[(0,  70,  25,False),(128,190,200,True),(256,66,-20,False),(384,186,160,True)]
+    for (x,y,a,fl) in spots:
+        mot=paisley_motif(L,int(x))
+        if fl: mot=mot.transpose(Image.FLIP_LEFT_RIGHT)
+        mot=mot.rotate(a,resample=Image.BICUBIC,expand=False)
+        for dx in (-W,0,W):
+            m.paste(255,(int(x*S+dx-L/2),int(y*S-L/2)),mot)
+    d=ImageDraw.Draw(m)
+    # すき間の小さな花と丸
+    small=[(64,170,'f'),(196,60,'c'),(320,190,'f'),(450,72,'c'),(64,20,'c'),(320,236,'c'),(196,236,'f'),(450,236,'f')]
+    for (x,y,k) in small:
         x*=S;y*=S
-        for k,(rr,tone) in enumerate([(52,3),(42,1),(28,3),(12,2)]):
-            m=c.mask(); d=ImageDraw.Draw(m)
-            wrapdraw(lambda dx: teardrop(d,x+dx,y,rr*S,a,255))
-            c.put(m,tone)
-        m=c.mask(); d=ImageDraw.Draw(m)
-        for j in range(14):
-            t=j/14*2*math.pi; R=66*S
-            px=x-14*S+math.cos(t)*R; py=y+math.sin(t)*R*0.7
-            wrapdraw(lambda dx: d.ellipse([px+dx-3*S,py-3*S,px+dx+3*S,py+3*S],fill=255))
-        c.put(m,3)
+        def draw(dx):
+            if k=='f':
+                for j in range(6):
+                    a=j*math.pi/3; px,py=x+dx+math.cos(a)*5*S,y+math.sin(a)*5*S
+                    d.ellipse([px-3.2*S,py-3.2*S,px+3.2*S,py+3.2*S],fill=255)
+                d.ellipse([x+dx-2*S,y-2*S,x+dx+2*S,y+2*S],fill=0)
+            else:
+                d.ellipse([x+dx-9*S,y-9*S,x+dx+9*S,y+9*S],fill=255)
+                d.ellipse([x+dx-6.5*S,y-6.5*S,x+dx+6.5*S,y+6.5*S],fill=0)
+                d.ellipse([x+dx-4*S,y-4*S,x+dx+4*S,y+4*S],fill=255)
+        draw(-W);draw(0);draw(W)
+    c.put(m,3)
     return c
+
 def camo():
     c=Canvas()
     for k,(sc,seed,th) in enumerate([(70,11,0.52),(55,23,0.56),(45,37,0.6)]):
@@ -262,31 +356,34 @@ def tiger():
 def leopard():
     # ヒョウ柄：びっしり並んだロゼット（黒い「C」が2〜4個の切れた輪、中は少し濃い茶色）
     c=Canvas(); random.seed(5)
-    pts=[]; nx,ny=11,5
+    pts=[]; nx,ny=8,4
     for gx in range(nx):
         for gy in range(ny):
             pts.append(((gx+0.5+(gy%2)*0.5+(random.random()-0.5)*0.35)*W/nx,(gy+0.5+(random.random()-0.5)*0.35)*H/ny))
     m1=c.mask(); d1=ImageDraw.Draw(m1); m2=c.mask(); d2=ImageDraw.Draw(m2)
     for x,y in pts:
-        rx=(16+random.random()*5)*S; ry=rx*(0.75+random.random()*0.25)
+        rx=(22+random.random()*6)*S; ry=rx*(0.75+random.random()*0.25)
         segs=random.choice([2,3,3,4]); start=random.random()*6.28
+        blobr=[0.86+random.random()*0.16 for _ in range(24)]
+        ph=random.random()*6
         arcs=[]
         for j in range(segs):
             span=2*math.pi/segs
             a0=start+j*span+0.22+random.random()*0.15; a1=a0+span-0.45-random.random()*0.25
-            arcs.append((a0,a1,(6+random.random()*3)*S))
+            arcs.append((a0,a1,(8+random.random()*4)*S))
         def f(dx):
-            d1.ellipse([x+dx-rx*0.8,y-ry*0.8,x+dx+rx*0.8,y+ry*0.8],fill=255)
+            d1.polygon([(x+dx+math.cos(t*0.2618)*rx*blobr[t], y+math.sin(t*0.2618)*ry*blobr[t]) for t in range(24)],fill=255)
             for a0,a1,wd in arcs:
                 P=[];Q=[]
                 for k in range(13):
                     a=a0+(a1-a0)*k/12; ww=wd*(0.35+0.65*math.sin(math.pi*k/12)**0.6)
-                    P.append((x+dx+math.cos(a)*(rx+ww/2), y+math.sin(a)*(ry+ww/2)))
-                    Q.append((x+dx+math.cos(a)*(rx-ww/2), y+math.sin(a)*(ry-ww/2)))
+                    wob=1+0.09*math.sin(a*3+ph)
+                    P.append((x+dx+math.cos(a)*(rx*wob+ww*0.6), y+math.sin(a)*(ry*wob+ww*0.6)))
+                    Q.append((x+dx+math.cos(a)*(rx*wob-ww*0.4), y+math.sin(a)*(ry*wob-ww*0.4)))
                 d2.polygon(P+Q[::-1],fill=255)
         for dx in (-W,0,W): f(dx)
-    for i in range(45):
-        x=random.random()*W; y=random.random()*H; r=random.choice([3,4,5,6])*S
+    for i in range(70):
+        x=random.random()*W; y=random.random()*H; r=random.choice([3,4,5,6,7])*S
         wrapdraw(lambda dx: d2.ellipse([x+dx-r*1.3,y-r,x+dx+r*1.3,y+r],fill=255))
     c.put(m1,1); c.put(m2,2)
     return c

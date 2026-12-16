@@ -31,7 +31,7 @@ enum DecoPattern: String, CaseIterable {
         switch self {
         case .check: return [l(0.85), c, d(0.4), c]
         case .stripe: return [c, c, d(0.55), l(0.7)]
-        case .paisley: return [c, d(0.5), d(0.78), l(0.75)]
+        case .paisley: return [c, d(0.5), d(0.78), l(0.92)]
         case .camo: return [c, d(0.45), d(0.78), l(0.35)]
         case .lace: return [c, l(0.85), l(0.6), c]          // 地＝チュール、色1＝レース、色2＝網目（B は透け具合）
         case .raimon: return [w, c, c, c]
@@ -43,6 +43,47 @@ enum DecoPattern: String, CaseIterable {
         case .cow: return [l(0.92), c, d(0.88), c]
         case .snake: return [c, d(0.5), d(0.85), l(0.6)]
         }
+    }
+
+    /// レインボー・マーブルのときも白のままにする部分（地の色＝0、色1〜3＝1〜3）
+    var fixedWhiteSlot: Int? {
+        switch self {
+        case .check, .raimon: return 0
+        case .stripe, .bubble: return 3
+        default: return nil
+        }
+    }
+
+    /// 白のままにする部分の量（白＝1）。レインボー・マーブル用
+    func whiteMask() -> UIImage? {
+        guard let slot = fixedWhiteSlot, let wt = weights() else { return nil }
+        let key = "\(rawValue)|mask"
+        Self.lock.lock()
+        if let img = Self.imageCache[key] { Self.lock.unlock(); return img }
+        Self.lock.unlock()
+        let n = wt.w * wt.h
+        var out = [UInt8](repeating: 255, count: n * 4)
+        for i in 0..<n {
+            let w1 = Int(wt.px[i * 4]), w2 = Int(wt.px[i * 4 + 1]), w3 = Int(wt.px[i * 4 + 2])
+            let v: Int
+            switch slot {
+            case 0: v = max(0, 255 - w1 - w2 - w3)
+            case 1: v = w1
+            case 2: v = w2
+            default: v = w3
+            }
+            let b = UInt8(min(255, v))
+            out[i * 4] = b; out[i * 4 + 1] = b; out[i * 4 + 2] = b
+        }
+        let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let provider = CGDataProvider(data: Data(out) as CFData),
+              let cg = CGImage(width: wt.w, height: wt.h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: wt.w * 4,
+                               space: cs, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                               provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return nil }
+        let img = UIImage(cgImage: cg)
+        Self.lock.lock(); Self.imageCache[key] = img; Self.lock.unlock()
+        return img
     }
 
     /// 透ける柄か（レースはチュールが透ける）

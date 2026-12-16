@@ -430,6 +430,9 @@ enum BrushMaterials {
                 }
                 return ms
             case .voxelSimple: return [lambert(w)]
+            case .decoCheck, .decoStripe, .decoRaimon, .decoBubble:
+                // 白い部分は虹色にせず白のまま
+                return [deco(brush.decoPattern ?? .check, w, keepWhite: true)]
             default: return make(brush, w)
             }
         }
@@ -464,8 +467,16 @@ enum BrushMaterials {
     }
 
     /// デコレーションリボン：柄の画像を貼った帯。正面から見たとき柄の色がそのまま見えるよう陰影は控えめ
-    private static func deco(_ p: DecoPattern, _ c: UIColor) -> SCNMaterial {
+    private static func deco(_ p: DecoPattern, _ c: UIColor, keepWhite: Bool = false) -> SCNMaterial {
         let m = SCNMaterial()
+        let mask = keepWhite ? p.whiteMask() : nil
+        if let mask {
+            // 白のままにする部分の量を発光の画像に入れておき、シェーダーで白に戻す（頂点カラーが掛からない）
+            m.emission.contents = mask
+            m.emission.wrapS = .repeat
+            m.emission.wrapT = .clamp
+            m.emission.mipFilter = .linear
+        }
         m.lightingModel = .constant
         m.diffuse.contents = p.image(c)
         m.diffuse.wrapS = .repeat
@@ -483,7 +494,9 @@ enum BrushMaterials {
         if (dot(sn, sv) < 0.0) { sn = -sn; }
         float facing = clamp(dot(sn, sv), 0.0, 1.0);
         float hl = pow(max(dot(reflect(-sv, sn), normalize(float3(0.3, 0.8, 0.5))), 0.0), 40.0);
-        _output.color.rgb = _surface.diffuse.rgb * (0.82 + 0.18 * facing) + float3(hl * 0.25) * _surface.diffuse.a;
+        float3 base = _surface.diffuse.rgb;
+        \(mask != nil ? "base = mix(base, float3(1.0), clamp(_surface.emission.r, 0.0, 1.0));" : "")
+        _output.color.rgb = base * (0.82 + 0.18 * facing) + float3(hl * 0.25) * _surface.diffuse.a;
         """]
         return m
     }
