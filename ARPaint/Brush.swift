@@ -80,6 +80,8 @@ struct BrushPreview: View {
     let color: Color
     /// レインボー・マーブルの色（デコレーションリボンは柄を残したまま色を重ねる）
     var multi: [Color]? = nil
+    /// デコレーションの形（リボン・メタリック・ブロック）
+    var base: DecoBase = .ribbon
 
     var body: some View {
         Canvas { ctx, size in
@@ -181,20 +183,47 @@ struct BrushPreview: View {
             case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
                 // 柄の帯（模様を並べて貼る）
                 if let pat = brush.decoPattern {
-                    let band = path.strokedPath(StrokeStyle(lineWidth: 11, lineCap: .butt, lineJoin: .round))
-                    if let multi {
-                        // 白で塗った柄に虹色を掛け、白のままにする部分は白に戻す
-                        ctx.fill(band, with: .tiledImage(Image(uiImage: pat.image(.white)), scale: 0.045))
-                        var g = ctx
-                        g.blendMode = .multiply
-                        g.fill(band, with: .linearGradient(Gradient(colors: multi), startPoint: CGPoint(x: 0, y: h / 2), endPoint: CGPoint(x: w, y: h / 2)))
-                        if let mask = pat.whiteMask() {
-                            var s = ctx
-                            s.blendMode = .screen
-                            s.fill(band, with: .tiledImage(Image(uiImage: mask), scale: 0.045))
+                    // 形に柄を塗る（レインボー・マーブルは白で塗った柄に色を掛け、白のままの部分は白に戻す）
+                    func paintShape(_ shape: Path) {
+                        if let multi {
+                            ctx.fill(shape, with: .tiledImage(Image(uiImage: pat.image(.white)), scale: 0.045))
+                            var g = ctx
+                            g.blendMode = .multiply
+                            g.fill(shape, with: .linearGradient(Gradient(colors: multi), startPoint: CGPoint(x: 0, y: h / 2), endPoint: CGPoint(x: w, y: h / 2)))
+                            if let mask = pat.whiteMask() {
+                                var s = ctx
+                                s.blendMode = .screen
+                                s.fill(shape, with: .tiledImage(Image(uiImage: mask), scale: 0.045))
+                            }
+                        } else {
+                            ctx.fill(shape, with: .tiledImage(Image(uiImage: pat.image(UIColor(color))), scale: 0.045))
                         }
-                    } else {
-                        ctx.fill(band, with: .tiledImage(Image(uiImage: pat.image(UIColor(color))), scale: 0.045))
+                    }
+                    switch base {
+                    case .ribbon:
+                        paintShape(path.strokedPath(StrokeStyle(lineWidth: 11, lineCap: .butt, lineJoin: .round)))
+                    case .metallic:
+                        // 丸い筒：柄の上に上側の光と下側の影を重ねる
+                        let tube = path.strokedPath(StrokeStyle(lineWidth: 12, lineCap: .round, lineJoin: .round))
+                        paintShape(tube)
+                        var g = ctx
+                        g.clip(to: tube)
+                        g.stroke(path.offsetBy(dx: 0, dy: 4), with: .color(.black.opacity(0.35)),
+                                 style: StrokeStyle(lineWidth: 4, lineCap: .round))
+                        g.stroke(path.offsetBy(dx: 0, dy: -2.5), with: .color(.white.opacity(0.75)),
+                                 style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                    case .block:
+                        // 曲線をマス目にそろえて四角を並べ、1つずつ柄を貼る
+                        let cell: CGFloat = 8
+                        var seen = Set<[Int]>()
+                        for i in 0...80 {
+                            let c = point(CGFloat(i) / 80)
+                            let key = [Int((c.x / cell).rounded(.down)), Int((c.y / cell).rounded(.down))]
+                            guard seen.insert(key).inserted else { continue }
+                            let rect = CGRect(x: CGFloat(key[0]) * cell, y: CGFloat(key[1]) * cell, width: cell, height: cell)
+                            paintShape(Path(rect.insetBy(dx: 0.3, dy: 0.3)))
+                            ctx.stroke(Path(rect.insetBy(dx: 0.3, dy: 0.3)), with: .color(.black.opacity(0.35)), lineWidth: 0.6)
+                        }
                     }
                 }
             case .voxelSimple, .voxel, .voxelMetal:

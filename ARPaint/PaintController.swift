@@ -133,6 +133,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// 曲線の曲がり具合（度）
     @Published var bend: Double = 30 { didSet { enqueue(.setBend(Float(bend))) } }
     @Published var brush: Brush = .brush
+    /// デコレーションの柄を貼る形（リボン・メタリック・ブロック）
+    @Published var decoBase: DecoBase = DecoBase(rawValue: UserDefaults.standard.string(forKey: "decoBase") ?? "") ?? .ribbon {
+        didSet { UserDefaults.standard.set(decoBase.rawValue, forKey: "decoBase") }
+    }
     @Published var color: Color = Color(red: 1.0, green: 0.3, blue: 0.55)
     /// レインボー（描いている途中で色が虹色に変わる）
     @Published var rainbow = false { didSet { if rainbow { gradient = false } } }
@@ -204,6 +208,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
     private struct PenSettings {
         let brush: Brush
+        let decoBase: DecoBase
         let color: UIColor
         let rainbow: Bool
         let ramp: ColorRamp?
@@ -593,7 +598,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
             if editMode {
                 enqueue(.editBegin(last))
             } else if tool == .pen {
-                let s = PenSettings(brush: brush, color: UIColor(color), rainbow: rainbow || gradient,
+                let s = PenSettings(brush: brush, decoBase: decoBase, color: UIColor(color), rainbow: rainbow || gradient,
                                     ramp: gradient ? ramp : nil,
                                     radius: Float(radius), distance: Float(distance))
                 if drawMode == .free {
@@ -821,9 +826,9 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
         publishSelection()
         updateHandles(ray: ray)
 
-        if changed || current?.brush.isVoxel == true
-            || drag?.previews.contains(where: { $0.brush.isVoxel && !$0.isProxy }) == true
-            || shape?.preview?.brush.isVoxel == true {
+        if changed || current?.isVoxel == true
+            || drag?.previews.contains(where: { $0.isVoxel && !$0.isProxy }) == true
+            || shape?.preview?.isVoxel == true {
             resolveVoxels()
         }
         if tryRestore() { changed = true }
@@ -839,10 +844,10 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     /// 同じマスに複数のブロックがあるときは、後から置いたものだけ表示する
     /// （ぴったり重なった面がちらつくのを防ぐ）
     private func resolveVoxels() {
-        var list = strokes.filter { $0.brush.isVoxel && !$0.node.isHidden }
-        list.append(contentsOf: (drag?.previews ?? []).filter { $0.brush.isVoxel && !$0.isProxy })
-        if let c = current, c.brush.isVoxel { list.append(c) }
-        if let p = shape?.preview, p.brush.isVoxel { list.append(p) }
+        var list = strokes.filter { $0.isVoxel && !$0.node.isHidden }
+        list.append(contentsOf: (drag?.previews ?? []).filter { $0.isVoxel && !$0.isProxy })
+        if let c = current, c.isVoxel { list.append(c) }
+        if let p = shape?.preview, p.isVoxel { list.append(p) }
         guard list.count > 1 || list.contains(where: { !$0.hiddenVoxels.isEmpty }) else { return }
         list.sort { $0.order < $1.order }
 
@@ -877,7 +882,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
     private func beginStroke(_ s: PenSettings, ray: CameraRay) {
         // カリグラフィのペン先は画面に対して45°
         let stroke = Stroke(brush: s.brush, color: s.color, radius: s.radius, nib: nibVector(ray),
-                            rainbow: s.rainbow, ramp: s.ramp)
+                            rainbow: s.rainbow, ramp: s.ramp, decoBase: s.decoBase)
         sceneView.scene.rootNode.addChildNode(stroke.node)
         current = stroke
     }
@@ -1051,7 +1056,7 @@ final class PaintController: NSObject, ObservableObject, ARSCNViewDelegate, UIGe
 
         let sp = ShapeParams(a: a, b: b, c: c, isCurve: sh.mode == .curve, origin: origin)
         return Stroke.shape(sp, brush: s.brush, color: s.color, radius: s.radius, nib: sh.nib,
-                            rainbow: s.rainbow, ramp: s.ramp)
+                            rainbow: s.rainbow, ramp: s.ramp, decoBase: s.decoBase)
     }
 
     // MARK: 調整モード（描画スレッド）

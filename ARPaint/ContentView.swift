@@ -146,7 +146,7 @@ struct ContentView: View {
             BrushPicker(selected: $paint.brush, color: paint.color, multi: multiColors)
         }
         .sheet(isPresented: $showDecoRibbons) {
-            BrushPicker(selected: $paint.brush, color: paint.color, multi: multiColors, deco: true)
+            BrushPicker(selected: $paint.brush, color: paint.color, multi: multiColors, deco: true, decoBase: $paint.decoBase)
         }
         .sheet(isPresented: $showGradientEditor, onDismiss: {
             // 調整モードで線の色を変えているときは、設定したグラデーションをそのまま反映
@@ -444,7 +444,7 @@ struct ContentView: View {
         }
     }
 
-    /// ブラシ・デコレーションリボンの行（選んでいる方を枠で示す）
+    /// ブラシ・デコレーションの行（選んでいる方を枠で示す）
     private func brushRow(title: String, brush: Brush?, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack {
@@ -455,12 +455,12 @@ struct ContentView: View {
                 if let b = brush {
                     Group {
                         if let mc = multiColors, b.isDeco {
-                            BrushPreview(brush: b, color: .white, multi: mc)
+                            BrushPreview(brush: b, color: .white, multi: mc, base: paint.decoBase)
                         } else if let mc = multiColors {
                             LinearGradient(colors: mc, startPoint: .leading, endPoint: .trailing)
                                 .mask(BrushPreview(brush: b, color: .white))
                         } else {
-                            BrushPreview(brush: b, color: paint.color)
+                            BrushPreview(brush: b, color: paint.color, base: paint.decoBase)
                         }
                     }
                     .frame(width: 110, height: 28)
@@ -486,7 +486,7 @@ struct ContentView: View {
                 brushRow(title: paint.brush.isDeco ? tr("ブラシ", "Brush") : paint.brush.name,
                          brush: paint.brush.isDeco ? nil : paint.brush,
                          active: !paint.brush.isDeco) { showBrushes = true }
-                brushRow(title: paint.brush.isDeco ? tr("リボン：", "Ribbon: ") + paint.brush.name : tr("デコレーションリボン", "Decoration ribbon"),
+                brushRow(title: paint.brush.isDeco ? paint.decoBase.name + tr("：", ": ") + paint.brush.name : tr("デコレーション", "Decoration"),
                          brush: paint.brush.isDeco ? paint.brush : nil,
                          active: paint.brush.isDeco) { showDecoRibbons = true }
             }
@@ -765,8 +765,11 @@ struct BrushPicker: View {
     let color: Color
     /// レインボー・グラデーション選択中は見本もその色にする
     var multi: [Color]? = nil
-    /// true：デコレーションリボンの柄の一覧
+    /// true：デコレーションの柄の一覧
     var deco = false
+    /// デコレーションの形（リボン・メタリック・ブロック）
+    var decoBase: Binding<DecoBase>? = nil
+    private var base: DecoBase { decoBase?.wrappedValue ?? .ribbon }
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Lang.key) private var lang = "ja"
 
@@ -783,12 +786,12 @@ struct BrushPicker: View {
                         Spacer()
                         Group {
                             if let multi, b.isDeco {
-                                BrushPreview(brush: b, color: .white, multi: multi)
+                                BrushPreview(brush: b, color: .white, multi: multi, base: base)
                             } else if let multi {
                                 LinearGradient(colors: multi, startPoint: .leading, endPoint: .trailing)
                                     .mask(BrushPreview(brush: b, color: .white))
                             } else {
-                                BrushPreview(brush: b, color: color)
+                                BrushPreview(brush: b, color: color, base: base)
                             }
                         }
                         .frame(width: 120, height: 30)
@@ -799,7 +802,20 @@ struct BrushPicker: View {
                 .listRowInsets(EdgeInsets(top: 7, leading: 20, bottom: 7, trailing: 20))
             }
             .environment(\.defaultMinListRowHeight, 44)
-            .navigationTitle(deco ? tr("デコレーションリボン", "Decoration ribbons") : tr("ブラシ", "Brushes"))
+            .safeAreaInset(edge: .bottom) {
+                // デコレーション：柄を貼る形の切り替え
+                if deco, let decoBase {
+                    Picker("", selection: decoBase) {
+                        ForEach(DecoBase.allCases) { Text($0.name).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.large)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
+                    .background(.bar)
+                }
+            }
+            .navigationTitle(deco ? tr("デコレーション", "Decoration") : tr("ブラシ", "Brushes"))
             .navigationBarTitleDisplayMode(.inline)
         }
         .presentationDetents([.large])

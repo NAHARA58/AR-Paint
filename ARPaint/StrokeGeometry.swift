@@ -316,6 +316,62 @@ struct Mesh {
         }
     }
 
+    /// 柄を貼る筒（メタリックのデコレーション用）。まわりに sides+1 個（継ぎ目で柄がつながるよう同じ位置に2個）、
+    /// u は線の長さに沿って（arc / tileLen）、v は周りに沿って 0〜1
+    mutating func addTubeUV(_ pts: [V3], _ f: Frames, _ range: Range<Int>, sides: Int, arc: [Float], tileLen: Float,
+                            radius: (Int) -> Float) {
+        guard range.count >= 2 else { return }
+        let base = UInt32(pos.count)
+        for i in range {
+            let r = radius(i)
+            for k in 0...sides {
+                let a = Float(k) / Float(sides) * 2 * .pi
+                let d = cos(a) * f.n[i] + sin(a) * f.b[i]
+                pos.append(pts[i] + d * r)
+                nor.append(d)
+                uv.append(SIMD2<Float>(arc[i] / tileLen, Float(k) / Float(sides)))
+                if let pc = pointColors { col.append(pc[i]) }
+            }
+        }
+        let s = UInt32(sides + 1)
+        for j in 0..<UInt32(range.count - 1) {
+            for k in 0..<UInt32(sides) {
+                let a = base + j * s + k
+                let b = a + 1
+                let c = a + s
+                let d = c + 1
+                idx += [a, c, b, b, c, d]
+            }
+        }
+    }
+
+    /// 柄を貼る立方体（ブロックのデコレーション用）。各面に柄の画像の一部（正方形）を貼る
+    mutating func addCubeUV(_ center: V3, _ half: Float, cell: SIMD3<Int32>, color: V3? = nil) {
+        let faces: [(V3, V3, V3)] = [
+            (V3(1, 0, 0), V3(0, 1, 0), V3(0, 0, 1)),
+            (V3(-1, 0, 0), V3(0, 1, 0), V3(0, 0, -1)),
+            (V3(0, 1, 0), V3(0, 0, 1), V3(1, 0, 0)),
+            (V3(0, -1, 0), V3(0, 0, -1), V3(1, 0, 0)),
+            (V3(0, 0, 1), V3(1, 0, 0), V3(0, 1, 0)),
+            (V3(0, 0, -1), V3(-1, 0, 0), V3(0, 1, 0)),
+        ]
+        // 柄の画像（横:縦 = 2:1）を 4×2 の正方形に分け、マス目の位置でどこを貼るか決める（隣のブロックで柄が変わる）
+        func m(_ v: Int32, _ n: Int32) -> Float { Float(((v % n) + n) % n) }
+        let u0 = m(cell.x &+ cell.z, 4) * 0.25
+        let v0 = m(cell.y, 2) * 0.5
+        for (nrm, u, v) in faces {
+            let base = UInt32(pos.count)
+            let c = center + nrm * half
+            for (a, b) in [(-1, -1), (1, -1), (1, 1), (-1, 1)] as [(Float, Float)] {
+                pos.append(c + u * (a * half) + v * (b * half))
+                nor.append(nrm)
+                uv.append(SIMD2<Float>(u0 + (a + 1) * 0.125, v0 + (1 - b) * 0.25))
+                if let color { col.append(color) }
+            }
+            idx += [base, base + 1, base + 2, base, base + 2, base + 3]
+        }
+    }
+
     mutating func addSphere(_ center: V3, _ r: Float, lat: Int = 6, lon: Int = 10, color: V3? = nil) {
         let base = UInt32(pos.count)
         for i in 0...lat {
@@ -350,21 +406,23 @@ enum BrushMaterials {
     private static var cache: [String: [SCNMaterial]] = [:]
     private static let cacheLock = NSLock()
 
-    static func make(_ brush: Brush, _ c: UIColor, rainbow: Bool = false, ramp: ColorRamp? = nil) -> [SCNMaterial] {
+    static func make(_ brush: Brush, _ c: UIColor, rainbow: Bool = false, ramp: ColorRamp? = nil,
+                     decoBase: DecoBase = .ribbon) -> [SCNMaterial] {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         let colorKey = c.getRed(&r, green: &g, blue: &b, alpha: &a)
             ? String(format: "%.4f,%.4f,%.4f,%.4f", r, g, b, a) : c.description
-        let key = "\(brush.rawValue)|\(colorKey)|\(rainbow)|\(ramp.map { "\($0.colors)" } ?? "-")"
+        let key = "\(brush.rawValue)|\(decoBase.rawValue)|\(colorKey)|\(rainbow)|\(ramp.map { "\($0.colors)" } ?? "-")"
         cacheLock.lock()
         if let ms = cache[key] { cacheLock.unlock(); return ms }
         cacheLock.unlock()
-        let ms = makeNew(brush, c, rainbow: rainbow, ramp: ramp)
+        let ms = makeNew(brush, c, rainbow: rainbow, ramp: ramp, decoBase: decoBase)
         cacheLock.lock(); cache[key] = ms; cacheLock.unlock()
         return ms
     }
 
     /// 新しく材質を作る（手を加えてよい、ほかの線と共有していない材質）
-    private static func makeNew(_ brush: Brush, _ c: UIColor, rainbow: Bool = false, ramp: ColorRamp? = nil) -> [SCNMaterial] {
+    private static func makeNew(_ brush: Brush, _ c: UIColor, rainbow: Bool = false, ramp: ColorRamp? = nil,
+                                decoBase: DecoBase = .ribbon) -> [SCNMaterial] {
         if let ramp, brush == .metallic || brush == .voxelMetal || brush == .dotsMetal {
             // 金属は映り込みが色を消すので、グラデーションの色ごとの金属材質を使い分ける
             let key = "\(ramp.colors)"
@@ -378,7 +436,7 @@ enum BrushMaterials {
         // 色の不透明度（カラーピッカーで設定）：不透明な色で作ってから全体を透かす（レインボーは対象外）
         let alpha = c.cgColor.alpha
         if !rainbow && alpha < 0.995 {
-            let ms = makeNew(brush, c.withAlphaComponent(1))
+            let ms = makeNew(brush, c.withAlphaComponent(1), decoBase: decoBase)
             for m in ms {
                 // 材質の透明度の設定だけでは効かないブラシがあるので、シェーダーで直接透かす
                 let total = max(0.02, m.transparency * alpha)
@@ -430,9 +488,10 @@ enum BrushMaterials {
                 }
                 return ms
             case .voxelSimple: return [lambert(w)]
-            case .decoCheck, .decoStripe, .decoRaimon, .decoBubble, .decoPaisley:
-                // 白い部分は虹色にせず白のまま
-                return [deco(brush.decoPattern ?? .check, w, keepWhite: true)]
+            case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+                // 白い部分（ある柄だけ）は虹色にせず白のまま
+                let p = brush.decoPattern ?? .check
+                return [deco(p, w, keepWhite: p.fixedWhiteSlot != nil, base: decoBase)]
             default: return make(brush, w)
             }
         }
@@ -462,12 +521,12 @@ enum BrushMaterials {
                     block(c.blended(with: .black, amount: 0.12)),
                     block(c.blended(with: .white, amount: 0.12))]
         case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
-            return [deco(brush.decoPattern ?? .check, c)]
+            return [deco(brush.decoPattern ?? .check, c, base: decoBase)]
         }
     }
 
     /// デコレーションリボン：柄の画像を貼った帯。正面から見たとき柄の色がそのまま見えるよう陰影は控えめ
-    private static func deco(_ p: DecoPattern, _ c: UIColor, keepWhite: Bool = false) -> SCNMaterial {
+    private static func deco(_ p: DecoPattern, _ c: UIColor, keepWhite: Bool = false, base: DecoBase = .ribbon) -> SCNMaterial {
         let m = SCNMaterial()
         let mask = keepWhite ? p.whiteMask() : nil
         if let mask {
@@ -488,6 +547,24 @@ enum BrushMaterials {
             m.transparencyMode = .aOne
             m.writesToDepthBuffer = false
         }
+        // 形ごとの陰影：リボンは控えめ、メタリックは強い映り込みとふちの暗さ、ブロックは面ごとの明るさ
+        let shade: String
+        switch base {
+        case .ribbon:
+            shade = "_output.color.rgb = base * (0.82 + 0.18 * facing) + float3(hl * 0.25) * _surface.diffuse.a;"
+        case .metallic:
+            shade = """
+            float hl2 = pow(max(dot(reflect(-sv, sn), normalize(float3(-0.5, 0.6, 0.4))), 0.0), 12.0);
+            float rim = pow(1.0 - facing, 2.0);
+            float band = smoothstep(0.55, 0.9, sn.y * 0.5 + 0.5);
+            _output.color.rgb = base * (0.45 + 0.55 * facing) * (0.85 + 0.3 * band) + float3(hl * 1.1 + hl2 * 0.35) + float3(rim * 0.12);
+            """
+        case .block:
+            shade = """
+            float lit = 0.72 + 0.28 * clamp(dot(sn, normalize(float3(0.35, 0.85, 0.4))), 0.0, 1.0);
+            _output.color.rgb = base * lit + float3(hl * 0.15);
+            """
+        }
         m.shaderModifiers = [.fragment: """
         float3 sn = normalize(_surface.normal);
         float3 sv = normalize(_surface.view);
@@ -496,7 +573,7 @@ enum BrushMaterials {
         float hl = pow(max(dot(reflect(-sv, sn), normalize(float3(0.3, 0.8, 0.5))), 0.0), 40.0);
         float3 base = _surface.diffuse.rgb;
         \(mask != nil ? "base = mix(base, float3(1.0), clamp(_surface.emission.r, 0.0, 1.0));" : "")
-        _output.color.rgb = base * (0.82 + 0.18 * facing) + float3(hl * 0.25) * _surface.diffuse.a;
+        \(shade)
         """]
         return m
     }
@@ -678,6 +755,24 @@ enum BrushMaterials {
         m.lightingModel = .constant
         m.diffuse.contents = c
         m.isDoubleSided = true
+        // 形ごとの陰影：リボンは控えめ、メタリックは強い映り込みとふちの暗さ、ブロックは面ごとの明るさ
+        let shade: String
+        switch base {
+        case .ribbon:
+            shade = "_output.color.rgb = base * (0.82 + 0.18 * facing) + float3(hl * 0.25) * _surface.diffuse.a;"
+        case .metallic:
+            shade = """
+            float hl2 = pow(max(dot(reflect(-sv, sn), normalize(float3(-0.5, 0.6, 0.4))), 0.0), 12.0);
+            float rim = pow(1.0 - facing, 2.0);
+            float band = smoothstep(0.55, 0.9, sn.y * 0.5 + 0.5);
+            _output.color.rgb = base * (0.45 + 0.55 * facing) * (0.85 + 0.3 * band) + float3(hl * 1.1 + hl2 * 0.35) + float3(rim * 0.12);
+            """
+        case .block:
+            shade = """
+            float lit = 0.72 + 0.28 * clamp(dot(sn, normalize(float3(0.35, 0.85, 0.4))), 0.0, 1.0);
+            _output.color.rgb = base * lit + float3(hl * 0.15);
+            """
+        }
         m.shaderModifiers = [.fragment: """
         float3 sn = normalize(_surface.normal);
         float3 sv = normalize(_surface.view);
@@ -804,6 +899,10 @@ enum MetalEnvironment {
 /// 長い線はチャンクに分け、描いている間は最後のチャンクだけ作り直す。
 final class Stroke {
     let brush: Brush
+    /// デコレーションの柄をどの形に貼るか（リボン・メタリック・ブロック）
+    let decoBase: DecoBase
+    /// ブロックとして積む線か（ブロックのブラシ、またはブロックのデコレーション）
+    var isVoxel: Bool { brush.isVoxel || (brush.isDeco && decoBase == .block) }
     let color: UIColor
     let radius: Float
     let nib: V3
@@ -852,7 +951,8 @@ final class Stroke {
     var lastPoint: V3? { points.last }
 
     init(brush: Brush, color: UIColor, radius: Float, nib: V3, rainbow: Bool = false, ramp: ColorRamp? = nil,
-         seed: Int = Int.random(in: 0..<1_000_000), order: Int? = nil) {
+         seed: Int = Int.random(in: 0..<1_000_000), order: Int? = nil, decoBase: DecoBase = .ribbon) {
+        self.decoBase = brush.isDeco ? decoBase : .ribbon
         if let order {
             self.order = order
         } else {
@@ -866,14 +966,15 @@ final class Stroke {
         self.seed = seed
         self.rainbow = rainbow || ramp != nil
         self.ramp = ramp
-        self.materials = BrushMaterials.make(brush, color, rainbow: rainbow || ramp != nil, ramp: ramp)
+        self.materials = BrushMaterials.make(brush, color, rainbow: rainbow || ramp != nil, ramp: ramp,
+                                                 decoBase: brush.isDeco ? decoBase : .ribbon)
 
     }
 
     /// 消しゴムで分割された一部から新しい線を作る
     convenience init(fragmentOf s: Stroke, points: [V3], views: [V3], hues: [Float], radius: Float? = nil) {
         self.init(brush: s.brush, color: s.color, radius: radius ?? s.radius, nib: s.nib, rainbow: s.rainbow,
-                  ramp: s.ramp, seed: s.seed, order: s.order)
+                  ramp: s.ramp, seed: s.seed, order: s.order, decoBase: s.decoBase)
         self.groupID = s.groupID
         self.rampSpan = s.rampSpan ?? (s.hues.isEmpty ? nil : s.currentSpan)
         self.points = points
@@ -894,7 +995,7 @@ final class Stroke {
 
     convenience init(proxyOf s: Stroke, transform t: simd_float4x4, points pts: [V3], views vs: [V3], radius r: Float) {
         self.init(brush: s.brush, color: s.color, radius: r, nib: s.nib, rainbow: s.rainbow,
-                  ramp: s.ramp, seed: s.seed, order: s.order)
+                  ramp: s.ramp, seed: s.seed, order: s.order, decoBase: s.decoBase)
         isProxy = true
         groupID = s.groupID
         rampSpan = s.rampSpan
@@ -919,7 +1020,7 @@ final class Stroke {
     convenience init(recolorOf s: Stroke, color: UIColor, rainbow: Bool, ramp: ColorRamp? = nil,
                      hues newHues: [Float]? = nil) {
         self.init(brush: s.brush, color: color, radius: s.radius, nib: s.nib, rainbow: rainbow, ramp: ramp,
-                  seed: s.seed, order: s.order)
+                  seed: s.seed, order: s.order, decoBase: s.decoBase)
         rampSpan = s.rampSpan
         groupID = s.groupID
         shapeParams = s.shapeParams
@@ -942,7 +1043,7 @@ final class Stroke {
     /// コピー（ずらして貼り付け用）。新しく描いた線として一番上に重なる
     convenience init(copyOf s: Stroke, offset: V3) {
         self.init(brush: s.brush, color: s.color, radius: s.radius, nib: s.nib, rainbow: s.rainbow, ramp: s.ramp,
-                  seed: s.seed)
+                  seed: s.seed, decoBase: s.decoBase)
         rampSpan = s.rampSpan
         if var sp = s.shapeParams {
             sp.a += offset; sp.b += offset; sp.c += offset; sp.origin += offset
@@ -1219,7 +1320,11 @@ final class Stroke {
                 ? hueBand(owner)
                 : Int(hash01(Int(k.x) &* 73856093 ^ Int(k.y) &* 19349663, Int(k.z)) * Float(kinds)) % kinds
             let tint: V3? = !metalRainbow && rainbow && owner < hues.count ? multiColor(owner) : nil
-            ms[shade].addCube(center, s * 0.5, color: tint)
+            if brush.isDeco {
+                ms[0].addCubeUV(center, s * 0.5, cell: k, color: tint)
+            } else {
+                ms[shade].addCube(center, s * 0.5, color: tint)
+            }
         }
         var out: [(SCNGeometry, Int)] = []
         for (i, m) in ms.enumerated() {
@@ -1229,7 +1334,7 @@ final class Stroke {
     }
 
     private func build(_ f: Frames, range: Range<Int>, own: Range<Int>) -> [(SCNGeometry, Int)] {
-        if brush.isVoxel {
+        if isVoxel {
             return buildVoxels(own: points.count == 1 ? 0..<1 : own)
         }
         let pts = points
@@ -1538,6 +1643,20 @@ final class Stroke {
             for i in 1..<max(1, n) { arc[i] = arc[i - 1] + simd_distance(pts[i - 1], pts[i]) }
             let hw = r * 2.6
             let tileLen = hw * 2 * 2      // 柄の画像は横:縦 = 2:1
+            if decoBase == .metallic {
+                // メタリック：柄を巻いた丸い筒。端は細くして閉じる
+                let tr = r * 1.6
+                let circ = 2 * Float.pi * tr
+                var m = mesh()
+                m.addTubeUV(pts, f, range, sides: 16, arc: arc, tileLen: circ * 2,
+                            radius: { i in
+                                let a = Float(i) / 3, b = finished ? Float(n - 1 - i) / 3 : 1
+                                let t = min(1, min(a, b))
+                                return tr * max(0.02, sqrt(max(0, t * (2 - t))))
+                            })
+                emit(m, 0, brush.decoPattern?.isTranslucent == true ? 4 : 0)
+                return out
+            }
             var m = mesh()
             m.addRibbon(pts, f, range, cross: { f.n[$0] }, halfWidth: { hw * taper($0, 0.55, 6) })
             if range.count >= 2 {
@@ -1595,13 +1714,14 @@ struct ShapeParams {
 extension Stroke {
     static func shape(_ sp: ShapeParams, brush: Brush, color: UIColor, radius: Float,
                       nib: V3, rainbow: Bool = false, ramp: ColorRamp? = nil, order: Int? = nil,
-                      keepHuesOf source: Stroke? = nil) -> Stroke {
+                      keepHuesOf source: Stroke? = nil, decoBase: DecoBase = .ribbon) -> Stroke {
         let spacing = max(0.0015, radius * 0.6)
         let approx = simd_length(sp.c - sp.a) + simd_length(sp.b - sp.c)
         let count = min(4000, max(2, Int(ceil(approx / spacing)) + 1))
         let fallback = safeNormalize(sp.mid - sp.origin, V3(0, 0, -1))
 
-        let st = Stroke(brush: brush, color: color, radius: radius, nib: nib, rainbow: rainbow, ramp: ramp, order: order)
+        let st = Stroke(brush: brush, color: color, radius: radius, nib: nib, rainbow: rainbow, ramp: ramp, order: order,
+                        decoBase: decoBase)
         // 点を足す前に形を設定（ブロックの直線補正で使う）
         st.shapeParams = sp
         for i in 0..<count {
@@ -1626,7 +1746,8 @@ extension Stroke {
     func reshaped(_ sp: ShapeParams, radius newRadius: Float? = nil) -> Stroke {
         // 拡大縮小・回転・端の移動をしても、色の並び（レインボー・グラデーション）はそのまま保つ
         let st = Stroke.shape(sp, brush: brush, color: color, radius: newRadius ?? radius, nib: nib,
-                              rainbow: rainbow, ramp: ramp, order: order, keepHuesOf: self)
+                              rainbow: rainbow, ramp: ramp, order: order, keepHuesOf: self,
+                              decoBase: decoBase)
         st.groupID = groupID
         return st
     }

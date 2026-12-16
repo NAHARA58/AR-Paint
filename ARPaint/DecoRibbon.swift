@@ -161,3 +161,16 @@ enum DecoPattern: String, CaseIterable {
         return img
     }
 }
+
+/// デコレーションの柄を貼る形
+enum DecoBase: String, CaseIterable, Codable, Identifiable {
+    case ribbon, metallic, block
+    var id: String { rawValue }
+    var name: String {
+        switch self {
+        case .ribbon: return tr("リボン", "Ribbon")
+        case .metallic: return tr("メタリック", "Metallic")
+        case .block: return tr("ブロック", "Block")
+        }
+    }
+}
