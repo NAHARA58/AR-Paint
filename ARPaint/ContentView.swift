@@ -454,7 +454,9 @@ struct ContentView: View {
                 Spacer()
                 if let b = brush {
                     Group {
-                        if let mc = multiColors {
+                        if let mc = multiColors, b.isDeco {
+                            BrushPreview(brush: b, color: .white, multi: mc)
+                        } else if let mc = multiColors {
                             LinearGradient(colors: mc, startPoint: .leading, endPoint: .trailing)
                                 .mask(BrushPreview(brush: b, color: .white))
                         } else {
@@ -780,7 +782,9 @@ struct BrushPicker: View {
                             .foregroundStyle(.primary)
                         Spacer()
                         Group {
-                            if let multi {
+                            if let multi, b.isDeco {
+                                BrushPreview(brush: b, color: .white, multi: multi)
+                            } else if let multi {
                                 LinearGradient(colors: multi, startPoint: .leading, endPoint: .trailing)
                                     .mask(BrushPreview(brush: b, color: .white))
                             } else {

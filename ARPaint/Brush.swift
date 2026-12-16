@@ -78,6 +78,8 @@ enum Brush: String, CaseIterable, Identifiable {
 struct BrushPreview: View {
     let brush: Brush
     let color: Color
+    /// レインボー・マーブルの色（デコレーションリボンは柄を残したまま色を重ねる）
+    var multi: [Color]? = nil
 
     var body: some View {
         Canvas { ctx, size in
@@ -180,7 +182,20 @@ struct BrushPreview: View {
                 // 柄の帯（模様を並べて貼る）
                 if let pat = brush.decoPattern {
                     let band = path.strokedPath(StrokeStyle(lineWidth: 11, lineCap: .butt, lineJoin: .round))
-                    ctx.fill(band, with: .tiledImage(Image(uiImage: pat.image(UIColor(color))), scale: 0.045))
+                    if let multi {
+                        // 白で塗った柄に虹色を掛け、白のままにする部分は白に戻す
+                        ctx.fill(band, with: .tiledImage(Image(uiImage: pat.image(.white)), scale: 0.045))
+                        var g = ctx
+                        g.blendMode = .multiply
+                        g.fill(band, with: .linearGradient(Gradient(colors: multi), startPoint: CGPoint(x: 0, y: h / 2), endPoint: CGPoint(x: w, y: h / 2)))
+                        if let mask = pat.whiteMask() {
+                            var s = ctx
+                            s.blendMode = .screen
+                            s.fill(band, with: .tiledImage(Image(uiImage: mask), scale: 0.045))
+                        }
+                    } else {
+                        ctx.fill(band, with: .tiledImage(Image(uiImage: pat.image(UIColor(color))), scale: 0.045))
+                    }
                 }
             case .voxelSimple, .voxel, .voxelMetal:
                 // 曲線をマス目にそろえて四角を並べる
