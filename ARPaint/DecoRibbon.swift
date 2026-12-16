@@ -24,7 +24,14 @@ enum DecoPattern: String, CaseIterable {
     }
 
     /// 地の色・色1・色2・色3（選んだ色 c から作る）
-    func palette(_ c: UIColor, rainbow: Bool = false) -> [UIColor] {
+    func palette(_ c0: UIColor, rainbow: Bool = false) -> [UIColor] {
+        // 白を選んだとき、白い部分のある柄は模様が見えなくなるので、色の部分をほんの少しだけグレーにする
+        var c = c0
+        if !rainbow, [.bubble, .raimon, .check, .paisley].contains(self) {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            c0.getRed(&r, green: &g, blue: &b, alpha: &a)
+            if min(r, g, b) > 0.92 { c = UIColor(white: 0.85, alpha: a) }
+        }
         func d(_ t: CGFloat) -> UIColor { c.blended(with: .black, amount: t) }
         func l(_ t: CGFloat) -> UIColor { c.blended(with: .white, amount: t) }
         let w = UIColor.white
