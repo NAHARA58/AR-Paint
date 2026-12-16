@@ -170,16 +170,33 @@ def paisley():
     c=Canvas(); random.seed(3)
     m=c.mask()
     L=int(310*S)
-    spots=[(0,  70,  25,False),(128,190,200,True),(256,66,-20,False),(384,186,160,True)]
-    for (x,y,a,fl) in spots:
-        mot=paisley_motif(L,int(x))
+    # 帯の幅に1つ丸ごと入るよう、すべて帯の真ん中に置く（3つを互い違いの向きで）
+    spots=[(W/6, 10, False), (W/2, 188, True), (5*W/6, -10, False)]
+    for k,(x,a,fl) in enumerate(spots):
+        mot=paisley_motif(L,k*7+1)
         if fl: mot=mot.transpose(Image.FLIP_LEFT_RIGHT)
         mot=mot.rotate(a,resample=Image.BICUBIC,expand=False)
+        bb=mot.getbbox()                       # 模様の中心を帯の中心にそろえる
+        ox=x-(bb[0]+bb[2])/2; oy=H/2-(bb[1]+bb[3])/2
         for dx in (-W,0,W):
-            m.paste(255,(int(x*S+dx-L/2),int(y*S-L/2)),mot)
+            m.paste(255,(int(ox+dx),int(oy)),mot)
     d=ImageDraw.Draw(m)
     # すき間の小さな花と丸
-    small=[(64,170,'f'),(196,60,'c'),(320,190,'f'),(450,72,'c'),(64,20,'c'),(320,236,'c'),(196,236,'f'),(450,236,'f')]
+    # 小さな花と丸：ペイズリーにかからない場所にランダムに置く（横方向はつなぎ目なし）
+    from scipy.ndimage import distance_transform_edt as edt
+    occ=np.asarray(m)>40
+    occ3=np.concatenate([occ,occ,occ],1)
+    free=edt(~occ3)[:,W:2*W]                  # ペイズリーからの距離
+    rs=random.Random(9); small=[]; tries=0
+    while len(small)<16 and tries<5000:
+        tries+=1
+        x=rs.random()*W; y=rs.uniform(12*S,H-12*S)
+        k=rs.choice('ccf' if len(small)%2 else 'ffc')
+        rr=(10 if k=='c' else 9)*S
+        if free[int(y),int(x)]<rr+5*S: continue
+        if any(min(abs(x-px),W-abs(x-px))**2+(y-py)**2<(rr+pr+6*S)**2 for px,py,pr,_ in small): continue
+        small.append((x,y,rr,k))
+    small=[(x/S,y/S,k) for x,y,_,k in small]
     for (x,y,k) in small:
         x*=S;y*=S
         def draw(dx):
