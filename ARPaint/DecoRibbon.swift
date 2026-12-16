@@ -188,7 +188,7 @@ enum DecoBase: String, CaseIterable, Codable, Identifiable {
     var name: String {
         switch self {
         case .ribbon: return tr("リボン", "Ribbon")
-        case .metallic: return tr("メタリック", "Metallic")
+        case .metallic: return tr("ブラシ", "Brush")
         case .block: return tr("ブロック", "Block")
         }
     }
