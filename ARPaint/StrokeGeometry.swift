@@ -325,7 +325,8 @@ struct Mesh {
         for i in range {
             let r = radius(i)
             for k in 0...sides {
-                let a = Float(k) / Float(sides) * 2 * .pi
+                // 柄の縦の真ん中（v = 0.5）が画面の方（b の向き）に来るよう、−90° ずらして巻く。継ぎ目は裏側
+                let a = Float(k) / Float(sides) * 2 * .pi - .pi / 2
                 let d = cos(a) * f.n[i] + sin(a) * f.b[i]
                 pos.append(pts[i] + d * r)
                 nor.append(d)
