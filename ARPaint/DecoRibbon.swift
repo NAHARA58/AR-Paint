@@ -3,7 +3,7 @@ import UIKit
 /// デコレーションリボンの柄。模様の画像（Assets の Deco_〇〇）は色を持たず、
 /// R・G・B に「色1・色2・色3 の量」を入れてある（残りは地の色）。選んだ色から配色を作って塗る
 enum DecoPattern: String, CaseIterable {
-    case check, stripe, paisley, camo, lace, raimon, bubble, zebra, tiger, leopard, giraffe, cow, snake
+    case check, stripe, paisley, camo, lace, raimon, bubble, zebra, tiger, leopard, giraffe, cow, snake, pawCat, pawDog
 
     var name: String {
         switch self {
@@ -20,6 +20,8 @@ enum DecoPattern: String, CaseIterable {
         case .giraffe: return tr("キリン柄", "Giraffe")
         case .cow: return tr("牛柄", "Cow")
         case .snake: return tr("蛇柄", "Snake")
+        case .pawCat: return tr("猫の足跡", "Cat paw prints")
+        case .pawDog: return tr("犬の足跡", "Dog paw prints")
         }
     }
 
@@ -51,6 +53,7 @@ enum DecoPattern: String, CaseIterable {
             return rainbow ? [c, d(0.62), d(0.62), d(0.62)] : [l(0.8), d(0.3), c, c]
         case .cow: return [c, c, d(0.88), c]
         case .snake: return [c, d(0.5), d(0.85), l(0.6)]
+        case .pawCat, .pawDog: return [c, c, d(0.88), c]
         }
     }
 

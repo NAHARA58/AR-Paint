@@ -532,7 +532,7 @@ enum BrushMaterials {
                 }
                 return ms
             case .voxelSimple: return [lambert(w)]
-            case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+            case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake, .decoPawCat, .decoPawDog:
                 // 白い部分（ある柄だけ）は虹色にせず白のまま
                 let p = brush.decoPattern ?? .check
                 return [deco(p, w, keepWhite: p.fixedWhiteSlot != nil, base: decoBase, rainbow: true)]
@@ -564,7 +564,7 @@ enum BrushMaterials {
             return [block(c),
                     block(c.blended(with: .black, amount: 0.12)),
                     block(c.blended(with: .white, amount: 0.12))]
-        case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+        case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake, .decoPawCat, .decoPawDog:
             return [deco(brush.decoPattern ?? .check, c, base: decoBase)]
         }
     }
@@ -1683,7 +1683,7 @@ final class Stroke {
             m.addRibbon(pts, f, range, cross: { f.n[$0] }, halfWidth: { r * 2.2 * taper($0, 0.15, 8) })
             emit(m, 0)
 
-        case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+        case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake, .decoPawCat, .decoPawDog:
             // デコレーションリボン：ひらひらねじれる帯に、線の長さに沿って柄を貼る（伸ばしても柄は引き伸ばされない）
             var arc = [Float](repeating: 0, count: n)
             for i in 1..<max(1, n) { arc[i] = arc[i - 1] + simd_distance(pts[i - 1], pts[i]) }

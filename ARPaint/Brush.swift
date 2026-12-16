@@ -34,6 +34,8 @@ enum Brush: String, CaseIterable, Identifiable {
     case decoGiraffe
     case decoCow
     case decoSnake
+    case decoPawCat
+    case decoPawDog
 
     var id: String { rawValue }
 
@@ -73,7 +75,7 @@ enum Brush: String, CaseIterable, Identifiable {
         case .voxelSimple: return tr("ブロック（シンプル）", "Blocks (simple)")
         case .voxel: return tr("ブロック（ランダム）", "Blocks (random)")
         case .voxelMetal: return tr("ブロック（メタリック）", "Blocks (metallic)")
-        case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+        case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake, .decoPawCat, .decoPawDog:
             return decoPattern?.name ?? ""
         }
     }
@@ -201,7 +203,7 @@ struct BrushPreview: View {
                     ctx.fill(Path(ellipseIn: CGRect(x: c.x - 2.6, y: c.y - 2.8, width: 2.2, height: 2.2)),
                              with: .color(.white.opacity(0.85)))
                 }
-            case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake:
+            case .decoCheck, .decoStripe, .decoPaisley, .decoCamo, .decoLace, .decoRaimon, .decoBubble, .decoZebra, .decoTiger, .decoLeopard, .decoGiraffe, .decoCow, .decoSnake, .decoPawCat, .decoPawDog:
                 // 柄の帯（模様を並べて貼る）
                 if let pat = brush.decoPattern {
                     // 形に柄を塗る（レインボー・マーブルは白で塗った柄に色を掛け、白のままの部分は白に戻す）

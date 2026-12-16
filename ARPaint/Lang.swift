@@ -36,6 +36,8 @@ enum Lang {
     /// 日本語・英語以外の訳（英語の文言 → [简体中文, 한국어, Deutsch, Français, Español, Português]）
     static let column: [String: Int] = ["zh-Hans": 0, "ko": 1, "de": 2, "fr": 3, "es": 4, "pt-BR": 5]
     static let table: [String: [String]] = [
+        "Cat paw prints": ["猫爪印", "고양이 발자국", "Katzenpfoten", "Empreintes de chat", "Huellas de gato", "Pegadas de gato"],
+        "Dog paw prints": ["狗爪印", "강아지 발자국", "Hundepfoten", "Empreintes de chien", "Huellas de perro", "Pegadas de cachorro"],
         "Dots (heart)": ["圆点（爱心）", "도트(하트)", "Punkte (Herz)", "Points (cœur)", "Puntos (corazón)", "Pontos (coração)"],
         "Dots (star)": ["圆点（星星）", "도트(별)", "Punkte (Stern)", "Points (étoile)", "Puntos (estrella)", "Pontos (estrela)"],
         "Decoration": ["装饰", "데코레이션", "Dekoration", "Décoration", "Decoración", "Decoração"],
