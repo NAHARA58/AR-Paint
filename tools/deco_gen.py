@@ -516,7 +516,46 @@ def snake():
     c.put(smooth_mask(net),2,0.85)
     return c
 
-pats={'check':check,'stripe':stripe,'paisley':paisley,'camo':camo,'lace':lace,'raimon':raimon,'bubble':bubble,
+def raimon_block():
+    # ブロック用の雷文：枠線なしで、S字のうず巻きを上下2段に敷き詰める（上下左右につなげて貼れる）
+    # 雷文：2つの四角いうず巻きを逆向きにつないだS字を連続させる
+    c=Canvas()
+    m=c.mask(); d=ImageDraw.Draw(m)
+    n=11                       # うず巻き1つは n×n マス（線とすき間が同じ幅）
+    pairs=2
+    per=2*n+5                  # S字1組＋組の間のすき間（マス数）
+    g=W/(pairs*per)
+    side=n*g
+    # うず巻きA：右下から外周を左→上→右→下…と内側へ
+    pts=[(n-1,n-1)]; x,y=n-1,n-1
+    dirs=[(-1,0),(0,-1),(1,0),(0,1)]
+    seq=[n-1,n-1,n-1]; L=n-3
+    while L>0: seq+=[L,L]; L-=2
+    for i,ln in enumerate(seq):
+        dx,dy=dirs[i%4]; x+=dx*ln; y+=dy*ln; pts.append((x,y))
+    A=pts
+    B=[(n-1-px,n-1-py) for px,py in A]          # 180°回転＝逆向きのうず巻き
+    def seg(p,q,dx):
+        x0=min(p[0],q[0]);x1=max(p[0],q[0]);y0=min(p[1],q[1]);y1=max(p[1],q[1])
+        d.rectangle([x0+dx,y0,x1+dx+g-1,y1+g-1],fill=255)
+    for row in range(2):
+     top=row*H/2+(H/2-side)/2
+     for k in range(pairs):
+         ox=k*per*g+g          # 組の左端
+         bx=ox+(n+3)*g         # うず巻きBの左端
+         def cell(px,py,base): return (base+px*g, top+py*g)
+         PA=[cell(px,py,ox) for px,py in A]
+         PB=[cell(px,py,bx) for px,py in B]
+         # つなぎ：Aの右下から右へ→上へ→Bの左上へ（S字の背骨）
+         C=[cell(n-1,n-1,ox),cell(n+1,n-1,ox),cell(n+1,0,ox),cell(0,0,bx)]
+         def draw(dx):
+             for P in (PA,PB,C):
+                 for p,q in zip(P,P[1:]): seg(p,q,dx)
+         wrapdraw(draw)
+    c.put(m,1)
+    return c
+
+pats={'raimon_block':raimon_block,'check':check,'stripe':stripe,'paisley':paisley,'camo':camo,'lace':lace,'raimon':raimon,'bubble':bubble,
       'zebra':zebra,'tiger':tiger,'leopard':leopard,'giraffe':giraffe,'cow':cow,'snake':snake}
 import os
 os.makedirs('/tmp/deco/out',exist_ok=True)

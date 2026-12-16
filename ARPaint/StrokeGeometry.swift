@@ -544,18 +544,19 @@ enum BrushMaterials {
         let m = SCNMaterial()
         // ブロックは上下のブロックとも柄がつながるよう、縦は折り返して並べる（レースは1面ずつ）
         let tileV = (base == .block && p != .lace) || base == .metallic
-        let mask = keepWhite ? p.whiteMask() : nil
+        let blockArt = base == .block && p.hasBlockVariant
+        let mask = keepWhite ? p.whiteMask(block: blockArt) : nil
         if let mask {
             // 白のままにする部分の量を発光の画像に入れておき、シェーダーで白に戻す（頂点カラーが掛からない）
             m.emission.contents = mask
             m.emission.wrapS = .repeat
-            m.emission.wrapT = tileV ? .mirror : .clamp
+            m.emission.wrapT = blockArt ? .repeat : (tileV ? .mirror : .clamp)
             m.emission.mipFilter = .linear
         }
         m.lightingModel = .constant
-        m.diffuse.contents = p.image(c, rainbow: rainbow)
+        m.diffuse.contents = p.image(c, rainbow: rainbow, block: blockArt)
         m.diffuse.wrapS = .repeat
-        m.diffuse.wrapT = tileV ? .mirror : .clamp
+        m.diffuse.wrapT = blockArt ? .repeat : (tileV ? .mirror : .clamp)
         m.diffuse.mipFilter = .linear
         m.isDoubleSided = true
         if p.isTranslucent {

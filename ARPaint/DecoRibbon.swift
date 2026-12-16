@@ -64,9 +64,9 @@ enum DecoPattern: String, CaseIterable {
     }
 
     /// 白のままにする部分の量（白＝1）。レインボー・マーブル用
-    func whiteMask() -> UIImage? {
-        guard let slot = fixedWhiteSlot, let wt = weights() else { return nil }
-        let key = "\(rawValue)|mask"
+    func whiteMask(block: Bool = false) -> UIImage? {
+        guard let slot = fixedWhiteSlot, let wt = weights(block: block) else { return nil }
+        let key = "\(rawValue)|mask|\(block)"
         Self.lock.lock()
         if let img = Self.imageCache[key] { Self.lock.unlock(); return img }
         Self.lock.unlock()
@@ -101,15 +101,19 @@ enum DecoPattern: String, CaseIterable {
     // MARK: 画像を作る
 
     private struct Weights { let w: Int; let h: Int; let px: [UInt8] }
-    private static var weightCache: [DecoPattern: Weights] = [:]
+    private static var weightCache: [String: Weights] = [:]
     private static var imageCache: [String: UIImage] = [:]
     private static let lock = NSLock()
 
     /// 模様の重み（R・G・B）を読み込む
-    private func weights() -> Weights? {
+    /// ブロック用の別の模様があるか（雷文は帯の柄だと面に余白が出るので、うず巻きを敷き詰めた模様を使う）
+    var hasBlockVariant: Bool { self == .raimon }
+
+    private func weights(block: Bool = false) -> Weights? {
+        let name = block && hasBlockVariant ? "Deco_\(rawValue)_block" : "Deco_\(rawValue)"
         Self.lock.lock(); defer { Self.lock.unlock() }
-        if let w = Self.weightCache[self] { return w }
-        guard let cg = UIImage(named: "Deco_\(rawValue)")?.cgImage else { return nil }
+        if let w = Self.weightCache[name] { return w }
+        guard let cg = UIImage(named: name)?.cgImage else { return nil }
         let w = cg.width, h = cg.height
         var px = [UInt8](repeating: 0, count: w * h * 4)
         guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
@@ -117,22 +121,24 @@ enum DecoPattern: String, CaseIterable {
                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
         let r = Weights(w: w, h: h, px: px)
-        Self.weightCache[self] = r
+        Self.weightCache[name] = r
         return r
     }
 
     /// 一覧の見本用の小さい画像（1/4 の大きさ。作る手間が 1/16 で済む）
-    func previewImage(_ c: UIColor, rainbow: Bool = false) -> UIImage { image(c, rainbow: rainbow, step: 4) }
+    func previewImage(_ c: UIColor, rainbow: Bool = false, block: Bool = false) -> UIImage {
+        image(c, rainbow: rainbow, step: 4, block: block)
+    }
 
     /// 選んだ色で塗った模様の画像（同じ柄・同じ色は使い回す）。step > 1 なら間引いた小さい画像
-    func image(_ c: UIColor, rainbow: Bool = false, step: Int = 1) -> UIImage {
+    func image(_ c: UIColor, rainbow: Bool = false, step: Int = 1, block: Bool = false) -> UIImage {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         c.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let key = "\(rawValue)|\(rainbow)|\(step)|\(String(format: "%.3f,%.3f,%.3f", r, g, b))"
+        let key = "\(rawValue)|\(rainbow)|\(step)|\(block && hasBlockVariant)|\(String(format: "%.3f,%.3f,%.3f", r, g, b))"
         Self.lock.lock()
         if let img = Self.imageCache[key] { Self.lock.unlock(); return img }
         Self.lock.unlock()
-        guard let wt = weights() else { return UIImage() }
+        guard let wt = weights(block: block) else { return UIImage() }
         let pal = palette(c, rainbow: rainbow).map { col -> (Float, Float, Float) in
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             col.getRed(&r, green: &g, blue: &b, alpha: &a)

@@ -186,17 +186,17 @@ struct BrushPreview: View {
                     // 形に柄を塗る（レインボー・マーブルは白で塗った柄に色を掛け、白のままの部分は白に戻す）
                     func paintShape(_ shape: Path) {
                         if let multi {
-                            ctx.fill(shape, with: .tiledImage(Image(uiImage: pat.previewImage(.white, rainbow: true)), scale: 0.18))
+                            ctx.fill(shape, with: .tiledImage(Image(uiImage: pat.previewImage(.white, rainbow: true, block: base == .block)), scale: 0.18))
                             var g = ctx
                             g.blendMode = .multiply
                             g.fill(shape, with: .linearGradient(Gradient(colors: multi), startPoint: CGPoint(x: 0, y: h / 2), endPoint: CGPoint(x: w, y: h / 2)))
-                            if let mask = pat.whiteMask() {
+                            if let mask = pat.whiteMask(block: base == .block) {
                                 var s = ctx
                                 s.blendMode = .screen
                                 s.fill(shape, with: .tiledImage(Image(uiImage: mask), scale: 0.045))
                             }
                         } else {
-                            ctx.fill(shape, with: .tiledImage(Image(uiImage: pat.previewImage(UIColor(color))), scale: 0.18))
+                            ctx.fill(shape, with: .tiledImage(Image(uiImage: pat.previewImage(UIColor(color), block: base == .block)), scale: 0.18))
                         }
                     }
                     switch base {
